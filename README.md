@@ -15,12 +15,12 @@ Relay lets MCP-compatible agents (ChatGPT Desktop, Claude Desktop, Cursor, custo
 
 ```mermaid
 flowchart LR
-    Agent["AI Agent (MCP Client)"] -->|MCP stdio| Proxy["Relay MCP Proxy"]
-    Proxy -->|Allowed tools + redaction| Obscura["Obscura Browser"]
-    Proxy -->|payment_pay()| Vault["Encrypted Local Vault\n(Windows DPAPI / AES-GCM)"]
-    Vault -.->|Inject & mask directly| Obscura
-    Owner["Owner"] -->|Cards, Logs & Handover| Portal["Local Admin Portal\n127.0.0.1:8787"]
-    Portal -->|Tokenized bridge| Proxy
+    Agent["AI Agent (MCP Client)"] -->|"MCP stdio"| Proxy["Relay MCP Proxy"]
+    Proxy -->|"Allowed tools + redaction"| Obscura["Obscura Browser"]
+    Proxy -->|"payment_pay"| Vault["Encrypted Local Vault - DPAPI / AES-GCM"]
+    Vault -.->|"Inject & mask directly"| Obscura
+    Owner["Owner"] -->|"Cards, Logs & Handover"| Portal["Local Admin Portal - 127.0.0.1:8787"]
+    Portal -->|"Tokenized bridge"| Proxy
 ```
 
 1. **Agent browses freely** (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`).
