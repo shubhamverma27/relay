@@ -47,30 +47,48 @@ flowchart LR
 
 ---
 
-## Quick Start (Windows)
+## Quick Start (Windows, macOS & Linux)
 
 ### Prerequisites
-- Python 3.11+ (with `pip` and `Tcl/Tk`)
-- Extracted [Obscura](https://github.com/hpk-labs/obscura) release (`obscura.exe` alongside its worker & DLLs)
+- Python 3.11+ (with `pip`; `Tcl/Tk` optional — only needed for the Windows `Setup Relay.pyw` GUI)
+- Extracted [Obscura](https://github.com/hpk-labs/obscura) release for your OS (`obscura.exe` alongside its worker & DLLs on Windows, or `chmod +x obscura` on macOS/Linux)
 
-### 1. Setup & Verify
+### 1. Clone & Install
+
+**Windows (PowerShell):**
 ```powershell
 git clone https://github.com/shubhamverma27/relay.git
 cd relay
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
+*(Optional GUI: open `Setup Relay.pyw` with `pythonw.exe`, select `obscura.exe`, and click **Install and test Relay**.)*
 
-Or launch `Setup Relay.pyw` with `pythonw.exe`, select `obscura.exe`, and click **Install and test Relay**.
+**macOS / Linux:**
+```bash
+git clone https://github.com/shubhamverma27/relay.git
+cd relay
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+chmod +x /path/to/obscura
+```
 
-### 2. Add Your Cards in the Admin Portal
-Double-click `Open Admin Portal.pyw` (or run `.venv\Scripts\python.exe start_admin.py`).
-- Add one or more cards (stored encrypted in `~/.relay/vault.bin`).
-- For your first live test, enable **Dry run** or set a low **Max amount limit** in **Settings & Guardrails**.
+### 2. Add Your Cards in the Companion Portal
+
+- **Windows:** Double-click `Open Admin Portal.pyw`, or run `.venv\Scripts\python.exe start_admin.py` (uses **Windows DPAPI** — no passphrase required).
+- **macOS / Linux:** Set a vault passphrase (8+ characters, encrypts `~/.relay/vault.bin` with **Scrypt + AES-256-GCM**) and launch the portal:
+  ```bash
+  export RELAY_VAULT_PASSPHRASE="your-strong-passphrase"
+  .venv/bin/python start_admin.py
+  ```
+
+In the portal, open **Payment Vault** to add one or more cards, and for your first live test enable **Dry run** or set a low **Max amount limit** under **Guardrails**.
 
 ### 3. Connect Your MCP Client
-Use `Desktop prompt.example.txt` (or the auto-generated `Desktop prompt.txt` from `Setup Relay.pyw`) to add Relay as a local stdio MCP server:
 
+Add Relay as a local stdio MCP server (see `Desktop prompt.example.txt` for a ChatGPT Desktop prompt template).
+
+**Windows:**
 ```json
 {
   "mcpServers": {
@@ -79,6 +97,23 @@ Use `Desktop prompt.example.txt` (or the auto-generated `Desktop prompt.txt` fro
       "args": ["-X", "utf8", "<PATH_TO_REPO>\\start_mcp.py"],
       "env": {
         "OBSCURA_BIN": "<PATH_TO_OBSCURA>/obscura.exe",
+        "RELAY_ALLOW_LOCALHOST": "1"
+      }
+    }
+  }
+}
+```
+
+**macOS / Linux:**
+```json
+{
+  "mcpServers": {
+    "relay": {
+      "command": "<PATH_TO_REPO>/.venv/bin/python",
+      "args": ["-X", "utf8", "<PATH_TO_REPO>/start_mcp.py"],
+      "env": {
+        "OBSCURA_BIN": "<PATH_TO_OBSCURA>/obscura",
+        "RELAY_VAULT_PASSPHRASE": "<YOUR_VAULT_PASSPHRASE>",
         "RELAY_ALLOW_LOCALHOST": "1"
       }
     }
@@ -109,10 +144,19 @@ Use `Desktop prompt.example.txt` (or the auto-generated `Desktop prompt.txt` fro
 
 Tests run against an isolated temp vault and synthetic test card (`4242...`) — your saved `~/.relay` vault is never touched:
 
+**Windows:**
 ```powershell
 $env:OBSCURA_BIN = "C:/path/to/obscura.exe"
 .venv\Scripts\python.exe -X utf8 lab\test_relay_server.py
 .venv\Scripts\python.exe -X utf8 lab\test_admin_and_handover.py
+```
+
+**macOS / Linux:**
+```bash
+export OBSCURA_BIN="/path/to/obscura"
+export RELAY_VAULT_PASSPHRASE="test-passphrase-value"
+.venv/bin/python -X utf8 lab/test_relay_server.py
+.venv/bin/python -X utf8 lab/test_admin_and_handover.py
 ```
 
 ---

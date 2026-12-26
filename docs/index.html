@@ -483,12 +483,18 @@
         <button class="copy-btn" id="copy-qs">Copy</button>
         <div class="qs-pane active" data-pane="1"><pre>git clone https://github.com/shubhamverma27/relay.git
 cd relay
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt</pre></div>
-        <div class="qs-pane" data-pane="2"><pre># Open the local Companion Portal (Payment Vault, Live Session, Guardrails, Inspector)
+
+# Windows
+python -m venv .venv &amp;&amp; .venv\Scripts\python.exe -m pip install -r requirements.txt
+
+# macOS / Linux
+python3 -m venv .venv &amp;&amp; .venv/bin/python -m pip install -r requirements.txt</pre></div>
+        <div class="qs-pane" data-pane="2"><pre># Windows (DPAPI encrypted, no passphrase needed)
 .venv\Scripts\python.exe start_admin.py
 
-# Or double-click "Open Admin Portal.pyw" on Windows</pre></div>
+# macOS / Linux (Scrypt + AES-256-GCM)
+export RELAY_VAULT_PASSPHRASE="your-strong-passphrase"
+.venv/bin/python start_admin.py</pre></div>
         <div class="qs-pane" data-pane="3"><pre>{
   "mcpServers": {
     "relay": {
