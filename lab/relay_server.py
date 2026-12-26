@@ -30,6 +30,7 @@ from mcp.types import ImageContent, TextContent, ToolAnnotations
 
 from history_store import HistoryStore
 from redact import looks_like_card_number, scrub_obj, scrub_text
+from token_proxy import DetokenizingProxy, TokenStore, ensure_local_ca
 from upstream import connect
 from vault_store import CardRecord, VaultStore
 
@@ -335,6 +336,8 @@ class RelayRuntime:
     def __init__(self, vault: Optional[VaultStore] = None):
         self.vault = vault or VaultStore()
         self.history = HistoryStore(self.vault.dir)
+        self.tokens = TokenStore(self.vault)
+        self.proxy: Optional[DetokenizingProxy] = None
         self.bridge_path = self.vault.dir / "bridge.json"
         self.browser = None
         self.lock = asyncio.Lock()
@@ -598,7 +601,33 @@ class RelayRuntime:
         except Exception:
             pass
 
+    def ensure_proxy_running(self) -> str:
+        if self.proxy and self.proxy.port:
+            return self.proxy.url
+        settings = self.vault.load_settings()
+        port = int(settings.get("proxy_port", 8888) or 8888)
+
+        def _on_proxy_event(ev: dict) -> None:
+            self.history.record(
+                tool="proxy_detokenize",
+                args={"token_id": ev.get("token_id"), "origin": ev.get("origin") or ev.get("attempted_origin")},
+                response=ev,
+                status="paid" if ev.get("status") == "detokenized" else "blocked",
+                duration_ms=0,
+                origin=ev.get("origin") or ev.get("attempted_origin") or "",
+                max_events=int(self.vault.load_settings().get("max_history_events", 300)),
+            )
+
+        self.proxy = DetokenizingProxy(self.tokens, port=port, on_event=_on_proxy_event)
+        return self.proxy.start()
+
+    def stop_proxy(self) -> None:
+        if self.proxy:
+            self.proxy.stop()
+            self.proxy = None
+
     def stop_bridge(self) -> None:
+        self.stop_proxy()
         if self.bridge_server:
             try:
                 self.bridge_server.shutdown()
@@ -741,6 +770,19 @@ class RelayRuntime:
     # ---------------- Core Payment Execution ----------------
     async def pay(self, submit: Optional[bool] = None) -> tuple[dict, str, Optional[str]]:
         settings = self.vault.load_settings()
+        flow = settings.get("checkout_flow", "obscura_inject")
+        if flow == "token_proxy":
+            return (
+                {
+                    "error": "flow_disabled",
+                    "message": (
+                        "Relay is configured for 'token_proxy' mode. Use your own browser routed "
+                        "through the Relay proxy and call issue_one_time_card(merchant_origin=...) instead."
+                    ),
+                },
+                "blocked",
+                None,
+            )
         if not self.vault.has_card():
             return (
                 {
@@ -1101,6 +1143,11 @@ async def lifespan(_app: FastMCP):
         runtime.browser = browser
         browser.lock = runtime.lock
         runtime.start_bridge(loop)
+        if runtime.vault.load_settings().get("checkout_flow") in ("token_proxy", "both"):
+            try:
+                runtime.ensure_proxy_running()
+            except Exception:
+                pass
         runtime._write_handover_file()
         try:
             yield {}
@@ -1142,6 +1189,8 @@ async def engine_status() -> dict:
         "payment_locked": runtime.payment_locked,
         "handover_active": runtime.handover_active,
         "handover_status": runtime.handover_status,
+        "checkout_flow": runtime.vault.load_settings().get("checkout_flow", "obscura_inject"),
+        "proxy_url": runtime.proxy.url if (runtime.proxy and runtime.proxy.port) else None,
         "vault": runtime.vault.public_status(),
     }
     runtime.log_event("engine_status", {}, res, "ok", t0)
@@ -1562,6 +1611,96 @@ async def payment_reset() -> dict:
         res = {"state": "idle", "payment_locked": False, "handover_active": False}
         runtime.log_event("payment_reset", {}, res, "ok", t0)
         return res
+
+
+@app.tool()
+async def issue_one_time_card(
+    merchant_origin: str,
+    ttl_seconds: int = 300,
+    max_amount: Optional[float] = None,
+) -> dict:
+    """Flow B: Issue a single-use synthetic token card bound to one merchant origin.
+
+    Use this when the agent operates its OWN browser (Chrome / Playwright / Puppeteer)
+    routed through Relay's local HTTP/HTTPS detokenization proxy (`proxy_url`). When the
+    checkout POST hits `merchant_origin`, the proxy swaps the token card with the real
+    default card from the local vault in-flight, burns the token, and scrubs responses.
+    """
+    t0 = time.monotonic()
+    async with runtime.lock:
+        settings = runtime.vault.load_settings()
+        flow = settings.get("checkout_flow", "obscura_inject")
+        if flow not in ("token_proxy", "both"):
+            err = {
+                "error": "token_proxy_disabled",
+                "message": (
+                    "One-time token card flow is disabled. Switch Checkout Flow to "
+                    "'One-Time Token Proxy' or 'Both Flows' in Relay Portal → Guardrails."
+                ),
+            }
+            runtime.log_event("issue_one_time_card", {"merchant_origin": merchant_origin}, err, "blocked", t0)
+            return err
+        try:
+            proxy_url = runtime.ensure_proxy_running()
+            minted = runtime.tokens.mint(
+                merchant_origin=merchant_origin,
+                ttl_seconds=ttl_seconds,
+                max_amount=max_amount,
+            )
+            ca_info = ensure_local_ca(runtime.vault.dir) if merchant_origin.strip().lower().startswith("https://") else None
+            res = {
+                **minted,
+                "proxy_url": proxy_url,
+                **(
+                    {
+                        "https_ca_cert": ca_info["cert_path"],
+                        "chrome_spki_flag": f"--ignore-certificate-errors-spki-list={ca_info['spki_sha256_b64']}",
+                        "chrome_proxy_flag": f"--proxy-server={proxy_url}",
+                    }
+                    if ca_info
+                    else {}
+                ),
+                "note": (
+                    "Enter ONLY this synthetic token card into your browser routed via proxy_url. "
+                    "It is single-use and bound strictly to merchant_origin."
+                ),
+            }
+            # Never log synthetic token PAN/CVV in history either — log metadata only!
+            runtime.log_event(
+                "issue_one_time_card",
+                {"merchant_origin": merchant_origin, "ttl_seconds": ttl_seconds, "max_amount": max_amount},
+                {
+                    "token_id": minted["token_id"],
+                    "bound_origin": minted["bound_origin"],
+                    "token_last4": minted["card_number"][-4:],
+                    "proxy_url": proxy_url,
+                    "expires_at": minted["expires_at"],
+                },
+                "ok",
+                t0,
+            )
+            return res
+        except Exception as exc:
+            err = {"error": "mint_failed", "message": str(exc)}
+            runtime.log_event("issue_one_time_card", {"merchant_origin": merchant_origin}, err, "error", t0)
+            return err
+
+
+@app.tool(annotations=READONLY)
+async def list_one_time_cards() -> dict:
+    """List recent one-time token cards (masked metadata only; never real PAN/CVV)."""
+    return {
+        "proxy_url": runtime.proxy.url if (runtime.proxy and runtime.proxy.port) else None,
+        "tokens": runtime.tokens.list_public(),
+    }
+
+
+@app.tool()
+async def revoke_one_time_card(token_id: str) -> dict:
+    """Immediately revoke an active one-time token card so it can never be detokenized."""
+    ok = runtime.tokens.revoke(token_id)
+    runtime.log_event("revoke_one_time_card", {"token_id": token_id}, {"revoked": ok}, "ok", time.monotonic())
+    return {"token_id": token_id, "revoked": ok}
 
 
 if __name__ == "__main__":

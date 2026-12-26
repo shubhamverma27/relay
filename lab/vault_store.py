@@ -220,6 +220,8 @@ def _default_settings() -> dict:
         "save_debug_screenshots": True,
         "max_history_events": 300,
         "confirm_wait_seconds": 12.0,
+        "checkout_flow": "obscura_inject",  # obscura_inject | token_proxy | both
+        "proxy_port": 8888,
     }
 
 
@@ -258,9 +260,15 @@ class VaultStore:
             "save_debug_screenshots",
             "max_history_events",
             "confirm_wait_seconds",
+            "checkout_flow",
+            "proxy_port",
         ):
             if k in updates:
                 settings[k] = updates[k]
+        if settings.get("checkout_flow") not in ("obscura_inject", "token_proxy", "both"):
+            settings["checkout_flow"] = "obscura_inject"
+        if settings.get("proxy_port") is not None:
+            settings["proxy_port"] = max(0, min(int(settings["proxy_port"]), 65535))
         if settings["max_history_events"] is not None:
             settings["max_history_events"] = max(20, min(int(settings["max_history_events"]), 2000))
         if settings.get("confirm_wait_seconds") is not None:
@@ -533,6 +541,8 @@ class VaultStore:
             "allowed_origins": list(settings.get("allowed_origins", [])),
             "allow_localhost": bool(settings.get("allow_localhost", True)),
             "save_debug_screenshots": bool(settings.get("save_debug_screenshots", True)),
+            "checkout_flow": settings.get("checkout_flow", "obscura_inject"),
+            "proxy_port": int(settings.get("proxy_port", 8888)),
             **({"vault_error": vault_error} if vault_error else {}),
         }
 

@@ -23,6 +23,7 @@ LAB_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB_DIR))
 
 from history_store import HistoryStore
+from token_proxy import TokenStore, ensure_local_ca
 from vault_store import VaultStore
 
 UI_PATH = LAB_DIR / "admin_ui.html"
@@ -33,6 +34,7 @@ class PortalContext:
     def __init__(self, vault_dir: Optional[Path] = None, token: Optional[str] = None):
         self.vault = VaultStore(vault_dir)
         self.history = HistoryStore(self.vault.dir)
+        self.tokens = TokenStore(self.vault)
         self.bridge_path = self.vault.dir / "bridge.json"
         self.token_path = self.vault.dir / "admin_token"
         self.token = token or self._load_or_create_token()
@@ -166,6 +168,20 @@ def make_handler(ctx: PortalContext):
                     return self._send({"error": "not found"}, 404)
                 return self._send(shot_path.read_bytes(), 200, "image/png")
 
+            if path == "/api/proxy_ca.pem":
+                if not self._host_ok():
+                    return self._send({"error": "forbidden"}, 403)
+                query = self.path.split("?", 1)[1] if "?" in self.path else ""
+                q_tok = ""
+                for part in query.split("&"):
+                    if part.startswith("t="):
+                        q_tok = part[2:]
+                auth_ok = self.headers.get("Authorization") == f"Bearer {ctx.token}" or q_tok == ctx.token
+                if not auth_ok:
+                    return self._send({"error": "unauthorized"}, 403)
+                ca = ensure_local_ca(ctx.vault.dir)
+                return self._send(Path(ca["cert_path"]).read_bytes(), 200, "application/x-pem-file")
+
             if not self._auth_ok():
                 return self._send({"error": "unauthorized"}, 403)
 
@@ -188,6 +204,15 @@ def make_handler(ctx: PortalContext):
                 return self._send({"card": card})
             if path == "/api/settings":
                 return self._send({"settings": ctx.vault.load_settings()})
+            if path == "/api/tokens":
+                ca_exists = (ctx.vault.dir / "proxy_ca.pem").is_file()
+                ca_info = ensure_local_ca(ctx.vault.dir) if ca_exists else None
+                return self._send({
+                    "tokens": ctx.tokens.list_public(),
+                    "ca": ca_info,
+                    "checkout_flow": ctx.vault.load_settings().get("checkout_flow", "obscura_inject"),
+                    "proxy_port": ctx.vault.load_settings().get("proxy_port", 8888),
+                })
             if path == "/api/history":
                 return self._send({
                     "events": ctx.history.list_events(limit=250),
@@ -243,6 +268,11 @@ def make_handler(ctx: PortalContext):
                 if path == "/api/settings":
                     settings = ctx.vault.save_settings(body)
                     return self._send({"settings": settings, "vault": ctx.vault.public_status()})
+                if path == "/api/tokens/revoke":
+                    ok = ctx.tokens.revoke(str(body.get("token_id") or ""))
+                    return self._send({"revoked": ok, "tokens": ctx.tokens.list_public()})
+                if path == "/api/tokens/init_ca":
+                    return self._send({"ca": ensure_local_ca(ctx.vault.dir)})
                 if path == "/api/history/clear":
                     ctx.history.clear()
                     return self._send({"ok": True, "stats": ctx.history.stats()})

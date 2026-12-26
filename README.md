@@ -137,6 +137,8 @@ Add Relay as a local stdio MCP server (see `Desktop prompt.example.txt` for a Ch
 | `payment_status` | Re-check live confirmation page and return `state` + `order_id` |
 | `payment_reset` | Close locked checkout page and return to `idle` |
 | `request_handover` / `handover_status` | Pause agent for private login/SSO/3DS/CAPTCHA in the Admin Portal |
+| `issue_one_time_card` | **Flow B:** Mint a single-use token card bound to one merchant origin for an agent's own browser |
+| `list_one_time_cards` / `revoke_one_time_card` | Inspect masked token card statuses or revoke active tokens |
 
 ---
 

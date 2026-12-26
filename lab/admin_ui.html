@@ -653,6 +653,30 @@
         <strong>Auto-submit reminder:</strong> Without a per-order approval prompt, prompt injection on an untrusted merchant page could trigger <code>payment_pay()</code>. Use a spending cap, strict domain allowlist, or virtual/single-use card for live testing.
       </div>
 
+      <div class="module">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+          <div>
+            <h2>Checkout Flow Mode</h2>
+            <p class="module-sub">Choose how AI agents complete checkouts — both flows use your same encrypted local vault.</p>
+          </div>
+          <span class="badge b-info" id="flow-badge">OBSCURA INJECT</span>
+        </div>
+        <div class="mode-grid" style="grid-template-columns:repeat(3,1fr);">
+          <button type="button" class="mode-btn" id="flow-obscura">
+            <strong>Flow A · Obscura Inject</strong>
+            <span>Relay wraps Obscura, fills &amp; masks your real card in DOM, and locks screenshots.</span>
+          </button>
+          <button type="button" class="mode-btn" id="flow-proxy">
+            <strong>Flow B · One-Time Token Proxy</strong>
+            <span>Agent uses its own browser with a single-use fake card; Relay swaps it in-flight via local proxy.</span>
+          </button>
+          <button type="button" class="mode-btn" id="flow-both">
+            <strong>Both Flows Enabled</strong>
+            <span>Let MCP agents use either <code>payment_pay()</code> or <code>issue_one_time_card()</code>.</span>
+          </button>
+        </div>
+      </div>
+
       <div class="two-col">
         <div style="display:flex;flex-direction:column;gap:18px;">
           <div class="module">
@@ -722,12 +746,35 @@
               <div><strong>Allow localhost / 127.0.0.1</strong><span>Permit local mock merchant servers for safe development and testing.</span></div>
               <input type="checkbox" class="switch" id="s-localhost">
             </label>
-            <div class="field" style="margin-top:6px;">
-              <label>Max history events to retain</label>
-              <input class="mono" type="number" min="20" max="2000" id="s-max-events">
+            <div class="field-grid" style="margin-top:6px;">
+              <div class="field">
+                <label>Max history events to retain</label>
+                <input class="mono" type="number" min="20" max="2000" id="s-max-events">
+              </div>
+              <div class="field">
+                <label>Local token proxy port (Flow B)</label>
+                <input class="mono" type="number" min="1024" max="65535" id="s-proxy-port">
+              </div>
             </div>
           </div>
         </div>
+      </div>
+
+      <!-- Flow B: Token Proxy CA & Active Tokens -->
+      <div class="module" id="proxy-module">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+          <div>
+            <h2>Flow B · Local Detokenization Proxy &amp; One-Time Tokens</h2>
+            <p class="module-sub">Plain HTTP (<code>localhost</code>) works immediately. For HTTPS merchants, trust Relay's local CA only inside the dedicated agent browser session.</p>
+          </div>
+          <div class="row">
+            <button class="btn sm" id="btn-init-ca">Generate Local CA</button>
+            <button class="btn sm" id="btn-dl-ca" hidden>Download CA (.pem)</button>
+            <button class="btn sm" id="btn-refresh-tokens">Refresh</button>
+          </div>
+        </div>
+        <div id="ca-box" class="alert info" style="margin-bottom:14px;display:none;"></div>
+        <div id="tokens-list"><span class="module-sub">No one-time token cards issued yet.</span></div>
       </div>
     </div>
   </section>
@@ -846,6 +893,7 @@ let editingId = null;
 let edRevealed = false;
 let autoSubmit = true;
 let dryRun = false;
+let checkoutFlow = 'obscura_inject';
 let allowDomains = [];
 let histEvents = [];
 let histFilter = 'all';
@@ -1190,8 +1238,61 @@ function syncModeUI() {
   $('mode-auto').classList.toggle('selected', !dryRun);
   $('mode-dry').classList.toggle('selected', dryRun);
 }
+function syncFlowUI() {
+  $('flow-obscura').classList.toggle('selected', checkoutFlow === 'obscura_inject');
+  $('flow-proxy').classList.toggle('selected', checkoutFlow === 'token_proxy');
+  $('flow-both').classList.toggle('selected', checkoutFlow === 'both');
+  $('flow-badge').textContent = checkoutFlow === 'both' ? 'BOTH FLOWS' : (checkoutFlow === 'token_proxy' ? 'TOKEN PROXY' : 'OBSCURA INJECT');
+}
 $('mode-auto').onclick = () => { dryRun = false; autoSubmit = true; syncModeUI(); };
 $('mode-dry').onclick = () => { dryRun = true; autoSubmit = false; syncModeUI(); };
+$('flow-obscura').onclick = () => { checkoutFlow = 'obscura_inject'; syncFlowUI(); };
+$('flow-proxy').onclick = () => { checkoutFlow = 'token_proxy'; syncFlowUI(); };
+$('flow-both').onclick = () => { checkoutFlow = 'both'; syncFlowUI(); };
+
+async function loadTokens() {
+  try {
+    const d = await api('/api/tokens');
+    const caBox = $('ca-box');
+    if (d.ca && d.ca.spki_sha256_b64) {
+      $('btn-dl-ca').hidden = false;
+      caBox.style.display = 'block';
+      caBox.innerHTML = `<strong>Local CA Ready:</strong> Launch your agent Chrome/Playwright with:<br><code style="display:block;margin-top:6px;word-break:break-all;">--proxy-server=http://127.0.0.1:${esc(d.proxy_port || 8888)} --ignore-certificate-errors-spki-list=${esc(d.ca.spki_sha256_b64)}</code>`;
+    } else {
+      $('btn-dl-ca').hidden = true;
+      caBox.style.display = 'none';
+    }
+    const toks = d.tokens || [];
+    const box = $('tokens-list');
+    if (!toks.length) {
+      box.innerHTML = '<span class="module-sub">No one-time token cards issued yet.</span>';
+      return;
+    }
+    box.innerHTML = toks.map(t => {
+      const bCls = t.status === 'active' ? 'b-ok' : (t.status === 'used' ? 'b-cobalt' : (t.status.startsWith('blocked') ? 'b-err' : 'b-neutral'));
+      return `<div class="ctrl-card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+        <div>
+          <span style="font:600 12.5px var(--font-mono);">${esc(t.token_id)}</span>
+          <span class="badge ${bCls}" style="margin-left:8px;">${esc(t.status)}</span>
+          <div style="font-size:12px;color:var(--muted);margin-top:3px;">
+            Token ••${esc(t.token_last4)} → ${esc(t.real_brand)} ••${esc(t.real_last4)} · Bound to <code>${esc(t.bound_origin)}</code>${t.max_amount ? ' · Cap ' + esc(t.max_amount) : ''}
+          </div>
+        </div>
+        ${t.status === 'active' ? `<button class="btn sm danger-outline" onclick="revokeTok('${esc(t.token_id)}')">Revoke</button>` : ''}
+      </div>`;
+    }).join('');
+  } catch (e) { toast(e.message); }
+}
+async function revokeTok(id) {
+  try { await api('/api/tokens/revoke', 'POST', { token_id: id }); toast('Token revoked.'); loadTokens(); }
+  catch (e) { toast(e.message); }
+}
+$('btn-init-ca').onclick = async () => {
+  try { await api('/api/tokens/init_ca', 'POST', {}); toast('Local Proxy CA generated.'); loadTokens(); }
+  catch (e) { toast(e.message); }
+};
+$('btn-dl-ca').onclick = () => { window.open('/api/proxy_ca.pem?t=' + encodeURIComponent(TOKEN), '_blank'); };
+$('btn-refresh-tokens').onclick = loadTokens;
 
 function renderDomains() {
   $('allow-mode-badge').textContent = allowDomains.length ? 'STRICT ALLOWLIST' : 'ANY HTTPS';
@@ -1224,7 +1325,9 @@ async function loadSettings() {
     const s = (await api('/api/settings')).settings || {};
     autoSubmit = !!s.auto_submit;
     dryRun = !!s.dry_run;
+    checkoutFlow = s.checkout_flow || 'obscura_inject';
     syncModeUI();
+    syncFlowUI();
     $('s-shots').checked = s.save_debug_screenshots !== false;
     $('s-localhost').checked = s.allow_localhost !== false;
     $('s-max-amount').value = s.max_amount || 0;
@@ -1232,8 +1335,10 @@ async function loadSettings() {
     $('s-wait').value = s.confirm_wait_seconds ?? 12;
     $('wait-readout').textContent = (s.confirm_wait_seconds ?? 12) + 's';
     $('s-max-events').value = s.max_history_events || 300;
+    $('s-proxy-port').value = s.proxy_port || 8888;
     allowDomains = [...(s.allowed_origins || [])];
     renderDomains();
+    loadTokens();
   } catch (e) { toast(e.message); }
 }
 $('btn-save-settings').onclick = async () => {
@@ -1241,6 +1346,8 @@ $('btn-save-settings').onclick = async () => {
     await api('/api/settings', 'POST', {
       auto_submit: !dryRun,
       dry_run: dryRun,
+      checkout_flow: checkoutFlow,
+      proxy_port: Number($('s-proxy-port').value || 8888),
       save_debug_screenshots: $('s-shots').checked,
       allow_localhost: $('s-localhost').checked,
       max_amount: Number($('s-max-amount').value || 0),
@@ -1250,6 +1357,7 @@ $('btn-save-settings').onclick = async () => {
     });
     toast('Guardrails saved.');
     loadOverview();
+    loadTokens();
   } catch (e) { toast(e.message); }
 };
 

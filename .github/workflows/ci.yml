@@ -29,3 +29,4 @@ jobs:
         run: |
           python -X utf8 lab/test_relay_server.py RelayEndToEndTests.test_vault_and_redaction
           python -X utf8 lab/test_admin_and_handover.py AdminAndHandoverTests.test_multicard_portal_and_auth
+          python -X utf8 lab/test_token_proxy.py

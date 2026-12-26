@@ -26,9 +26,9 @@ _LABELED_EXP_RE = re.compile(
     r"(?i)(\b(?:exp(?:iry|iration)?(?:\s*date)?|valid\s*thru)\b[\s:=\"']*)(\d{1,2}\s*[/\-]\s*(?:\d{2}|\d{4}))\b"
 )
 
-# Matches JSON/attribute assignments that could expose sensitive values.
+# Matches JSON/attribute assignments that could expose sensitive values (including escaped JSON strings).
 _KV_SECRET_RE = re.compile(
-    r'(?i)(["\']?(?:cc-?number|card[_-]?number|pan|cvv2?|cvc2?|csc|security[_-]?code|cc-?csc|cc-?exp)["\']?\s*[:=]\s*["\']?)([^"\',}\s>]{3,24})'
+    r'(?i)((?:\\?["\'])?(?:cc-?number|card[_-]?number|pan|cvv2?|cvc2?|csc|security[_-]?code|cc-?csc|cc-?exp)(?:\\?["\'])?\s*[:=]\s*(?:\\?["\'])?)([^"\',}\s>\\]{3,24})'
 )
 
 

@@ -1,0 +1,658 @@
+"""One-time synthetic token card store and local detokenization proxy (Flow B).
+
+Allows an AI agent to keep using its OWN browser (Chrome / Playwright / Puppeteer)
+while never seeing the user's real card credentials:
+  1. Agent calls `issue_one_time_card(merchant_origin)`.
+  2. Relay mints a single-use, Luhn-valid synthetic token card bound strictly
+     to `merchant_origin` with a short TTL and optional spend cap.
+  3. Agent enters the synthetic card in its own browser routed through Relay's
+     local HTTP/HTTPS proxy (http://127.0.0.1:<port>).
+  4. When the outbound checkout request targets the bound origin and contains
+     the token PAN, the proxy swaps token PAN/expiry/CVV with the real card
+     from VaultStore in-flight, burns the token immediately, and scrubs any
+     echoed real card data from the HTTP response.
+
+NOTE: Plain HTTP (localhost/testing) works out of the box. For HTTPS merchants,
+the agent browser must trust Relay's local Root CA (prefer passing the SPKI
+fingerprint flag to a dedicated browser session instead of installing system-wide).
+"""
+from __future__ import annotations
+
+import base64
+import datetime
+import hashlib
+import http.client
+import json
+import os
+import re
+import secrets
+import select
+import socket
+import ssl
+import tempfile
+import threading
+import time
+import urllib.parse
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Optional
+
+from redact import scrub_text
+from vault_store import CardRecord, VaultStore, luhn_ok
+
+
+def _luhn_check_digit(partial: str) -> str:
+    digits = [int(c) for c in partial]
+    total = 0
+    for i, d in enumerate(reversed(digits)):
+        if i % 2 == 0:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return str((10 - (total % 10)) % 10)
+
+
+def generate_token_pan(exclude_pan: str = "") -> str:
+    while True:
+        body = "4111" + "".join(str(secrets.randbelow(10)) for _ in range(11))
+        pan = body + _luhn_check_digit(body)
+        if pan != exclude_pan and luhn_ok(pan):
+            return pan
+
+
+def generate_token_expiry() -> tuple[str, str]:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    month = secrets.randbelow(12) + 1
+    year = now.year + 2 + secrets.randbelow(3)
+    return f"{month:02d}", str(year)
+
+
+def generate_token_cvv(length: int = 3) -> str:
+    return "".join(str(secrets.randbelow(10)) for _ in range(max(3, min(length, 4))))
+
+
+def _norm_origin(url_or_origin: str) -> str:
+    p = urllib.parse.urlsplit((url_or_origin or "").strip())
+    if not p.scheme or not p.hostname:
+        raise ValueError("Provide a full origin like https://merchant.example or http://127.0.0.1:8080")
+    if p.scheme not in ("http", "https"):
+        raise ValueError("Only http and https origins are supported.")
+    return f"{p.scheme.lower()}://{p.netloc.lower()}"
+
+
+class TokenStore:
+    """Stores ONLY synthetic one-time token cards + vault card IDs (never raw real PAN/CVV)."""
+
+    def __init__(self, vault: Optional[VaultStore] = None):
+        self.vault = vault or VaultStore()
+        self.path = self.vault.dir / "tokens.json"
+        self._lock = threading.Lock()
+
+    def _load(self) -> list[dict]:
+        if not self.path.is_file():
+            return []
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _save(self, items: list[dict]) -> None:
+        self.vault._ensure_dir()
+        tmp = self.path.with_suffix(".tmp")
+        with os.fdopen(
+            os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8"
+        ) as f:
+            json.dump(items[-100:], f, indent=2)
+        tmp.replace(self.path)
+
+    def _prune_statuses(self, items: list[dict]) -> bool:
+        now = time.time()
+        changed = False
+        for t in items:
+            if t.get("status") == "active" and now >= float(t.get("expires_at", 0)):
+                t["status"] = "expired"
+                changed = True
+        return changed
+
+    def mint(
+        self,
+        merchant_origin: str,
+        ttl_seconds: int = 300,
+        max_amount: Optional[float] = None,
+        card_id: Optional[str] = None,
+    ) -> dict:
+        settings = self.vault.load_settings()
+        origin = _norm_origin(merchant_origin)
+        p = urllib.parse.urlsplit(origin)
+        if p.scheme == "http" and p.hostname not in ("127.0.0.1", "localhost"):
+            raise ValueError("Plain HTTP is only allowed for localhost/127.0.0.1.")
+        if p.scheme == "http" and not settings.get("allow_localhost", True):
+            raise ValueError("Localhost testing is disabled in Guardrails.")
+
+        allowed = settings.get("allowed_origins") or []
+        if allowed and not any(origin == a.rstrip("/").lower() for a in allowed):
+            raise ValueError(f"Origin {origin} is not in your Guardrails allowed_origins list.")
+
+        real_card = self.vault.get_default_card()
+        if not real_card:
+            raise ValueError("No default card saved in Relay Payment Vault.")
+        if card_id and card_id != real_card.id:
+            # Allow binding to a specific card when multiple cards exist.
+            cards = self.vault._load_raw_cards()
+            if not any(c.get("id") == card_id for c in cards):
+                raise ValueError("Requested card_id not found.")
+        else:
+            card_id = real_card.id
+
+        guard_cap = float(settings.get("max_amount", 0.0) or 0.0)
+        eff_cap = max_amount if (max_amount is not None and max_amount > 0) else (guard_cap if guard_cap > 0 else None)
+        if guard_cap > 0 and eff_cap is not None and eff_cap > guard_cap:
+            eff_cap = guard_cap
+
+        ttl = max(30, min(int(ttl_seconds), 1800))
+        tok_pan = generate_token_pan(exclude_pan=real_card.pan)
+        exp_m, exp_y = generate_token_expiry()
+        cvv_len = 4 if real_card.brand == "Amex" else 3
+        tok_cvv = generate_token_cvv(cvv_len)
+        now = time.time()
+
+        record = {
+            "token_id": "tok_" + uuid.uuid4().hex[:12],
+            "card_id": card_id,
+            "bound_origin": origin,
+            "token_pan": tok_pan,
+            "token_exp_m": exp_m,
+            "token_exp_y": exp_y,
+            "token_cvv": tok_cvv,
+            "cardholder": real_card.cardholder or "Cardholder",
+            "max_amount": eff_cap,
+            "created_at": now,
+            "expires_at": now + ttl,
+            "used_at": None,
+            "status": "active",
+            "real_brand": real_card.brand,
+            "real_last4": real_card.last4,
+        }
+        with self._lock:
+            items = self._load()
+            self._prune_statuses(items)
+            items.append(record)
+            self._save(items)
+
+        return {
+            "token_id": record["token_id"],
+            "card_number": tok_pan,
+            "expiry": f"{exp_m}/{exp_y[-2:]}",
+            "expiry_month": exp_m,
+            "expiry_year": exp_y,
+            "cvv": tok_cvv,
+            "cardholder": record["cardholder"],
+            "bound_origin": origin,
+            "max_amount": eff_cap,
+            "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(record["expires_at"])),
+            "single_use": True,
+            "real_card_summary": {"brand": real_card.brand, "last4": real_card.last4},
+        }
+
+    def list_public(self) -> list[dict]:
+        with self._lock:
+            items = self._load()
+            if self._prune_statuses(items):
+                self._save(items)
+        out = []
+        for t in reversed(items[-30:]):
+            out.append({
+                "token_id": t["token_id"],
+                "bound_origin": t["bound_origin"],
+                "token_last4": t["token_pan"][-4:],
+                "real_brand": t.get("real_brand", "Card"),
+                "real_last4": t.get("real_last4", "????"),
+                "max_amount": t.get("max_amount"),
+                "status": t["status"],
+                "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(t["expires_at"]))),
+                "used_at": (
+                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(t["used_at"])))
+                    if t.get("used_at")
+                    else None
+                ),
+            })
+        return out
+
+    def revoke(self, token_id: str) -> bool:
+        with self._lock:
+            items = self._load()
+            for t in items:
+                if t["token_id"] == token_id and t["status"] == "active":
+                    t["status"] = "revoked"
+                    self._save(items)
+                    return True
+        return False
+
+    def has_active_origin(self, origin: str) -> bool:
+        norm = origin.rstrip("/").lower()
+        with self._lock:
+            items = self._load()
+            self._prune_statuses(items)
+            return any(t["status"] == "active" and t["bound_origin"] == norm for t in items)
+
+    def _load_real_card(self, card_id: str) -> Optional[CardRecord]:
+        cards = self.vault._load_raw_cards()
+        match = next((c for c in cards if c.get("id") == card_id), None)
+        if not match:
+            return self.vault.get_default_card()
+        return CardRecord(
+            id=match["id"],
+            label=match.get("label", "Card"),
+            cardholder=match.get("cardholder", ""),
+            pan=match["pan"],
+            expiry_month=match["expiry_month"],
+            expiry_year=match["expiry_year"],
+            cvv=match["cvv"],
+            brand=match.get("brand", "Card"),
+        )
+
+    def detokenize_body(self, origin: str, body: bytes) -> tuple[bytes, Optional[dict], Optional[CardRecord]]:
+        """Replace an active single-use token PAN/expiry/CVV with the real vault card in-flight.
+
+        Strictly enforces origin match, TTL expiry, and single-use burn.
+        Returns (updated_body, event_meta_or_None, real_card_for_response_scrub_or_None).
+        """
+        if not body:
+            return body, None, None
+        try:
+            text = body.decode("utf-8")
+        except UnicodeDecodeError:
+            return body, None, None
+
+        norm = origin.rstrip("/").lower()
+        with self._lock:
+            items = self._load()
+            changed = self._prune_statuses(items)
+            for t in items:
+                if t["status"] != "active":
+                    continue
+                tok_pan = t["token_pan"]
+                pan_re = re.compile(r"[\s\-]*".join(re.escape(d) for d in tok_pan))
+                if not pan_re.search(text):
+                    continue
+
+                # Token PAN appeared! Enforce strict origin binding!
+                if t["bound_origin"] != norm:
+                    t["status"] = "blocked_origin"
+                    self._save(items)
+                    return (
+                        body,
+                        {
+                            "token_id": t["token_id"],
+                            "status": "blocked_origin",
+                            "bound_origin": t["bound_origin"],
+                            "attempted_origin": norm,
+                        },
+                        None,
+                    )
+
+                real = self._load_real_card(t["card_id"])
+                if not real:
+                    return body, None, None
+
+                # Replace token PAN (preserving optional formatting removal).
+                new_text = pan_re.sub(real.pan, text)
+
+                # Replace token expiry variants.
+                mm = re.escape(t["token_exp_m"])
+                yy = re.escape(t["token_exp_y"][-2:])
+                yyyy = re.escape(t["token_exp_y"])
+                new_text = re.sub(rf"{mm}\s*[/\-]\s*{yyyy}", f"{real.expiry_month}/{real.expiry_year}", new_text)
+                new_text = re.sub(rf"{mm}%2[Ff]{yyyy}", f"{real.expiry_month}%2F{real.expiry_year}", new_text)
+                new_text = re.sub(rf"{mm}\s*[/\-]\s*{yy}", f"{real.expiry_month}/{real.expiry_year[-2:]}", new_text)
+                new_text = re.sub(rf"{mm}%2[Ff]{yy}", f"{real.expiry_month}%2F{real.expiry_year[-2:]}", new_text)
+                new_text = re.sub(rf"(?<!\d){mm}{yy}(?!\d)", f"{real.expiry_month}{real.expiry_year[-2:]}", new_text)
+
+                # Replace split month/year form/JSON fields when paired with token PAN.
+                new_text = re.sub(
+                    rf'((?:exp(?:iry)?[_-]?month|cc-exp-month)["\']?\s*[:=]\s*["\']?){mm}(?=["\',&\s}}]|$)',
+                    rf"\g<1>{real.expiry_month}",
+                    new_text,
+                    flags=re.IGNORECASE,
+                )
+                new_text = re.sub(
+                    rf'((?:exp(?:iry)?[_-]?year|cc-exp-year)["\']?\s*[:=]\s*["\']?)(?:{yyyy}|{yy})(?=["\',&\s}}]|$)',
+                    rf"\g<1>{real.expiry_year}",
+                    new_text,
+                    flags=re.IGNORECASE,
+                )
+
+                # Replace token CVV only in CVV/CSC labeled positions OR exact token match alongside PAN.
+                tok_cvv = re.escape(t["token_cvv"])
+                new_text = re.sub(
+                    rf'((?:cvv2?|cvc2?|csc|security[_-]?code)["\']?\s*[:=]\s*["\']?){tok_cvv}(?=["\',&\s}}]|$)',
+                    rf"\g<1>{real.cvv}",
+                    new_text,
+                    flags=re.IGNORECASE,
+                )
+
+                # Burn token immediately (single-use!).
+                t["status"] = "used"
+                t["used_at"] = time.time()
+                self._save(items)
+
+                return (
+                    new_text.encode("utf-8"),
+                    {
+                        "token_id": t["token_id"],
+                        "status": "detokenized",
+                        "origin": norm,
+                        "real_brand": real.brand,
+                        "real_last4": real.last4,
+                    },
+                    real,
+                )
+
+            if changed:
+                self._save(items)
+        return body, None, None
+
+
+# ---------------- Local Root CA for Optional HTTPS Interception ----------------
+def ensure_local_ca(vault_dir: Path) -> dict:
+    """Create or load Relay's local Root CA for optional HTTPS proxy detokenization."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    cert_path = vault_dir / "proxy_ca.pem"
+    key_path = vault_dir / "proxy_ca_key.pem"
+    if not (cert_path.is_file() and key_path.is_file()):
+        vault_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        subject = issuer = x509.Name([
+            x509.NameAttribute(NameOID.COMMON_NAME, "Relay Local Detokenization CA"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "Relay Localhost Only"),
+        ])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(issuer)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=3650))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256())
+        )
+        cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        with os.fdopen(
+            os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb"
+        ) as f:
+            f.write(
+                key.private_bytes(
+                    serialization.Encoding.PEM,
+                    serialization.PrivateFormat.TraditionalOpenSSL,
+                    serialization.NoEncryption(),
+                )
+            )
+    else:
+        cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
+
+    spki_der = cert.public_key().public_bytes(
+        serialization.Encoding.DER,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    spki_b64 = base64.b64encode(hashlib.sha256(spki_der).digest()).decode("ascii")
+    return {
+        "cert_path": str(cert_path),
+        "key_path": str(key_path),
+        "spki_sha256_b64": spki_b64,
+    }
+
+
+def _mint_leaf_ssl_context(vault_dir: Path, hostname: str) -> ssl.SSLContext:
+    import ipaddress
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    ca_cert = x509.load_pem_x509_certificate((vault_dir / "proxy_ca.pem").read_bytes())
+    ca_key = serialization.load_pem_private_key((vault_dir / "proxy_ca_key.pem").read_bytes(), password=None)
+    leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    try:
+        san = x509.IPAddress(ipaddress.ip_address(hostname))
+    except ValueError:
+        san = x509.DNSName(hostname)
+    leaf_cert = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname)]))
+        .issuer_name(ca_cert.subject)
+        .public_key(leaf_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=1))
+        .not_valid_after(now + datetime.timedelta(days=30))
+        .add_extension(x509.SubjectAlternativeName([san]), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".pem") as cf, tempfile.NamedTemporaryFile(
+        delete=False, suffix=".pem"
+    ) as kf:
+        cf.write(leaf_cert.public_bytes(serialization.Encoding.PEM))
+        kf.write(
+            leaf_key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.TraditionalOpenSSL,
+                serialization.NoEncryption(),
+            )
+        )
+        c_name, k_name = cf.name, kf.name
+    try:
+        ctx.load_cert_chain(certfile=c_name, keyfile=k_name)
+    finally:
+        for fn in (c_name, k_name):
+            try:
+                os.unlink(fn)
+            except OSError:
+                pass
+    return ctx
+
+
+class DetokenizingProxy:
+    """Localhost HTTP/HTTPS proxy swapping active one-time token cards for real vault cards."""
+
+    def __init__(self, token_store: TokenStore, port: int = 0, on_event=None):
+        self.tokens = token_store
+        self.on_event = on_event
+        self.requested_port = port
+        self.server: Optional[ThreadingHTTPServer] = None
+        self.port = 0
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}" if self.port else ""
+
+    def _emit(self, event: dict) -> None:
+        if self.on_event:
+            try:
+                self.on_event(event)
+            except Exception:
+                pass
+
+    def _forward_and_scrub(
+        self,
+        scheme: str,
+        host: str,
+        port: int,
+        method: str,
+        path: str,
+        headers: dict[str, str],
+        body: bytes,
+    ) -> tuple[int, str, list[tuple[str, str]], bytes]:
+        origin = f"{scheme}://{host}" + (
+            "" if (scheme == "http" and port == 80) or (scheme == "https" and port == 443) else f":{port}"
+        )
+        new_body, meta, real_card = self.tokens.detokenize_body(origin, body)
+        if meta:
+            self._emit(meta)
+            if meta.get("status") == "blocked_origin":
+                return (
+                    403,
+                    "Forbidden",
+                    [("Content-Type", "application/json")],
+                    json.dumps({"error": "token_origin_mismatch"}).encode("utf-8"),
+                )
+
+        fwd_headers = {
+            k: v
+            for k, v in headers.items()
+            if k.lower() not in ("proxy-connection", "connection", "transfer-encoding", "accept-encoding")
+        }
+        if new_body:
+            fwd_headers["Content-Length"] = str(len(new_body))
+        fwd_headers["Connection"] = "close"
+
+        conn_cls = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+        conn = conn_cls(host, port, timeout=25)
+        try:
+            conn.request(method, path, body=new_body if new_body else None, headers=fwd_headers)
+            resp = conn.getresponse()
+            resp_body = resp.read()
+            resp_headers = [
+                (k, v)
+                for k, v in resp.getheaders()
+                if k.lower() not in ("transfer-encoding", "connection", "content-length")
+            ]
+            # Scrub any echoed real card digits from response body before returning to browser/agent!
+            if real_card is not None and resp_body:
+                try:
+                    scrubbed = scrub_text(resp_body.decode("utf-8"), real_card).encode("utf-8")
+                    resp_body = scrubbed
+                except UnicodeDecodeError:
+                    pass
+            return resp.status, resp.reason, resp_headers, resp_body
+        finally:
+            conn.close()
+
+    def start(self) -> str:
+        proxy_ref = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def _handle_http(self):
+                parsed = urllib.parse.urlsplit(self.path)
+                if not parsed.hostname:
+                    self.send_error(400, "Bad proxy request")
+                    return
+                scheme = parsed.scheme or "http"
+                port = parsed.port or (443 if scheme == "https" else 80)
+                path = urllib.parse.urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+                n = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(n) if n > 0 else b""
+                headers = {k: v for k, v in self.headers.items()}
+                status, reason, resp_headers, resp_body = proxy_ref._forward_and_scrub(
+                    scheme, parsed.hostname, port, self.command, path, headers, body
+                )
+                self.send_response(status, reason)
+                for k, v in resp_headers:
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(resp_body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(resp_body)
+
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _handle_http
+
+            def do_CONNECT(self):
+                host, _, port_s = self.path.partition(":")
+                port = int(port_s or "443")
+                origin = f"https://{host.lower()}" + ("" if port == 443 else f":{port}")
+
+                # Intercept TLS ONLY when an active token is bound to this exact origin AND CA exists.
+                if proxy_ref.tokens.has_active_origin(origin) and (proxy_ref.tokens.vault.dir / "proxy_ca.pem").is_file():
+                    self.send_response(200, "Connection Established")
+                    self.end_headers()
+                    ctx = _mint_leaf_ssl_context(proxy_ref.tokens.vault.dir, host)
+                    client_tls = ctx.wrap_socket(self.connection, server_side=True)
+                    try:
+                        raw_req = b""
+                        while b"\r\n\r\n" not in raw_req and len(raw_req) < 65536:
+                            chunk = client_tls.recv(4096)
+                            if not chunk:
+                                return
+                            raw_req += chunk
+                        head_bytes, rest = raw_req.split(b"\r\n\r\n", 1)
+                        head_lines = head_bytes.decode("latin-1").split("\r\n")
+                        method, target, _ = head_lines[0].split(" ", 2)
+                        hdrs = {}
+                        for line in head_lines[1:]:
+                            if ":" in line:
+                                k, v = line.split(":", 1)
+                                hdrs[k.strip()] = v.strip()
+                        cl = int(hdrs.get("Content-Length", "0"))
+                        body = rest
+                        while len(body) < cl:
+                            chunk = client_tls.recv(4096)
+                            if not chunk:
+                                break
+                            body += chunk
+                        status, reason, resp_headers, resp_body = proxy_ref._forward_and_scrub(
+                            "https", host, port, method, target, hdrs, body[:cl] if cl else body
+                        )
+                        out = f"HTTP/1.1 {status} {reason}\r\n".encode("latin-1")
+                        for k, v in resp_headers:
+                            out += f"{k}: {v}\r\n".encode("latin-1")
+                        out += f"Content-Length: {len(resp_body)}\r\nConnection: close\r\n\r\n".encode("latin-1")
+                        out += resp_body
+                        client_tls.sendall(out)
+                    finally:
+                        client_tls.close()
+                    return
+
+                # Passthrough TCP tunnel for all other domains (zero interception).
+                try:
+                    upstream = socket.create_connection((host, port), timeout=15)
+                except Exception:
+                    self.send_error(502, "Upstream unreachable")
+                    return
+                self.send_response(200, "Connection Established")
+                self.end_headers()
+                socks = [self.connection, upstream]
+                try:
+                    while True:
+                        r, _, _ = select.select(socks, [], [], 30)
+                        if not r:
+                            break
+                        for s in r:
+                            data = s.recv(8192)
+                            if not data:
+                                return
+                            (upstream if s is self.connection else self.connection).sendall(data)
+                finally:
+                    upstream.close()
+
+        try:
+            self.server = ThreadingHTTPServer(("127.0.0.1", self.requested_port), Handler)
+        except OSError:
+            self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_port
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        return self.url
+
+    def stop(self) -> None:
+        if self.server:
+            try:
+                self.server.shutdown()
+                self.server.server_close()
+            except Exception:
+                pass
+            self.server = None
+            self.port = 0

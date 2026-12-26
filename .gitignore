@@ -15,6 +15,9 @@ admin_token
 bridge.json
 handover_state.json
 settings.json
+tokens.json
+proxy_ca.pem
+proxy_ca_key.pem
 events.jsonl
 *.png.b64
 history/
