@@ -473,6 +473,7 @@ def _mint_leaf_ssl_context(vault_dir: Path, hostname: str) -> ssl.SSLContext:
         c_name, k_name = cf.name, kf.name
     try:
         ctx.load_cert_chain(certfile=c_name, keyfile=k_name)
+        ctx.set_alpn_protocols(["http/1.1"])
     finally:
         for fn in (c_name, k_name):
             try:
@@ -593,6 +594,9 @@ class DetokenizingProxy:
             do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = do_HEAD = do_OPTIONS = _handle_http
 
             def do_CONNECT(self):
+                # CRITICAL: always close the outer HTTP handler after CONNECT finishes so
+                # BaseHTTPRequestHandler never parses trailing TLS bytes as an HTTP request.
+                self.close_connection = True
                 host, _, port_s = self.path.partition(":")
                 port = int(port_s or "443")
                 origin = f"https://{host.lower()}" + ("" if port == 443 else f":{port}")
@@ -634,14 +638,19 @@ class DetokenizingProxy:
                         out += f"Content-Length: {len(resp_body)}\r\nConnection: close\r\n\r\n".encode("latin-1")
                         out += resp_body
                         client_tls.sendall(out)
+                    except OSError:
+                        return
                     finally:
-                        client_tls.close()
+                        try:
+                            client_tls.close()
+                        except OSError:
+                            pass
                     return
 
                 # Passthrough TCP tunnel for all other domains (zero interception).
                 try:
                     upstream = socket.create_connection((host, port), timeout=15)
-                except Exception:
+                except OSError:
                     self.send_error(502, "Upstream unreachable")
                     return
                 self.send_response(200, "Connection Established")
@@ -649,16 +658,26 @@ class DetokenizingProxy:
                 socks = [self.connection, upstream]
                 try:
                     while True:
-                        r, _, _ = select.select(socks, [], [], 30)
+                        r, _, _ = select.select(socks, [], [], 60)
                         if not r:
                             break
                         for s in r:
-                            data = s.recv(8192)
+                            try:
+                                data = s.recv(16384)
+                            except OSError:
+                                return
                             if not data:
                                 return
-                            (upstream if s is self.connection else self.connection).sendall(data)
+                            target_sock = upstream if s is self.connection else self.connection
+                            try:
+                                target_sock.sendall(data)
+                            except OSError:
+                                return
                 finally:
-                    upstream.close()
+                    try:
+                        upstream.close()
+                    except OSError:
+                        pass
 
         try:
             self.server = ThreadingHTTPServer(("127.0.0.1", self.requested_port), Handler)

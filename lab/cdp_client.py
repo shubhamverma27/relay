@@ -245,13 +245,16 @@ class ChromeCDP:
         self._ws: Optional[_LocalWebSocket] = None
         self._lock = threading.Lock()
 
+    def _list_pages(self) -> list[dict]:
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.cdp_port}/json/list", timeout=2) as r:
+            targets = json.loads(r.read().decode("utf-8"))
+        return [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+
     def _discover_ws_url(self) -> str:
         last_err = None
         for _ in range(25):
             try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{self.cdp_port}/json/list", timeout=2) as r:
-                    targets = json.loads(r.read().decode("utf-8"))
-                pages = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+                pages = self._list_pages()
                 if pages:
                     return pages[0]["webSocketDebuggerUrl"]
             except Exception as exc:
@@ -316,14 +319,37 @@ class ChromeCDP:
         return self.evaluate(f"({_FILL_JS})({json.dumps(selector)}, {json.dumps(value)})")
 
     def click(self, selector: str) -> dict:
+        before_ids = set()
+        try:
+            before_ids = {p["id"] for p in self._list_pages()}
+        except Exception:
+            pass
         info = self.evaluate(f"({_CENTER_AND_CLICK_JS})({json.dumps(selector)})")
         if not info or not info.get("ok"):
             return info or {"ok": False, "error": "Element not found"}
         x, y = info["x"], info["y"]
         self.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
         self.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
-        time.sleep(0.3)
-        return {"ok": True, "selector": selector, "x": x, "y": y, "tag": info.get("tag")}
+        time.sleep(0.45)
+        # Auto-follow target="_blank" product tabs (common on Flipkart/Amazon).
+        switched_url = None
+        try:
+            after_pages = self._list_pages()
+            new_pages = [p for p in after_pages if p["id"] not in before_ids]
+            if new_pages:
+                newest = new_pages[0]
+                with self._lock:
+                    if self._ws:
+                        self._ws.close()
+                    self._ws = _LocalWebSocket(newest["webSocketDebuggerUrl"], timeout=20.0)
+                switched_url = newest.get("url")
+                time.sleep(0.5)
+        except Exception:
+            pass
+        out = {"ok": True, "selector": selector, "x": x, "y": y, "tag": info.get("tag")}
+        if switched_url:
+            out["switched_to_new_tab"] = switched_url
+        return out
 
     def type_text(self, text: str, selector: Optional[str] = None) -> dict:
         if selector:
