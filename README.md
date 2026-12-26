@@ -5,7 +5,9 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-22c55e.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-38bdf8.svg)](pyproject.toml)
 [![MCP](https://img.shields.io/badge/MCP-1.29-a855f7.svg)](https://modelcontextprotocol.io)
-[![Landing Page](https://img.shields.io/badge/site-docs%2Findex.html-0d9488.svg)](docs/index.html)
+[![Website](https://img.shields.io/badge/website-live-0d9488.svg)](https://shubhamverma27.github.io/relay/)
+
+**Live site:** [shubhamverma27.github.io/relay](https://shubhamverma27.github.io/relay/)
 
 Relay lets MCP-compatible agents (ChatGPT Desktop, Claude Desktop, Cursor, custom agents) browse merchants, manage carts, and complete card checkouts **without ever seeing, reading, or screenshotting your card number, CVV, expiry, or account passwords**.
 
@@ -124,11 +126,6 @@ See [SECURITY.md](SECURITY.md) for the full threat model. Key highlights:
 - **Cross-origin PCI iframes:** Stripe Elements / Razorpay / Adyen card iframes cannot be autofilled from top-frame Obscura context yet; Relay detects and reports `iframe_checkout_not_supported`.
 
 ---
-
-## GitHub Pages Landing Page
-
-A zero-build, animated landing page is included at [`docs/index.html`](docs/index.html).
-To publish it: **GitHub Repo → Settings → Pages → Source: `Deploy from a branch` → Branch: `main` / `/docs`**.
 
 ## License
 
