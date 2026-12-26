@@ -23,7 +23,7 @@ LAB_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB_DIR))
 
 from history_store import HistoryStore
-from token_proxy import TokenStore, ensure_local_ca
+from token_proxy import DetokenizingProxy, TokenStore, ensure_local_ca
 from vault_store import VaultStore
 
 UI_PATH = LAB_DIR / "admin_ui.html"
@@ -38,6 +38,32 @@ class PortalContext:
         self.bridge_path = self.vault.dir / "bridge.json"
         self.token_path = self.vault.dir / "admin_token"
         self.token = token or self._load_or_create_token()
+        self.proxy: Optional[DetokenizingProxy] = None
+
+    def sync_proxy(self) -> Optional[str]:
+        """Keep the local proxy running whenever Flow B is enabled and port isn't already taken by MCP."""
+        s = self.vault.load_settings()
+        flow = s.get("checkout_flow", "obscura_inject")
+        port = int(s.get("proxy_port", 8888) or 8888)
+        if flow not in ("token_proxy", "both"):
+            if self.proxy:
+                self.proxy.stop()
+                self.proxy = None
+            return None
+        if self.proxy and self.proxy.port:
+            return self.proxy.url
+        # Don't collide if MCP process is already listening on proxy_port.
+        import socket
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.2)
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                return f"http://127.0.0.1:{port}"
+        try:
+            ensure_local_ca(self.vault.dir)
+        except Exception:
+            pass
+        self.proxy = DetokenizingProxy(self.tokens, port=port)
+        return self.proxy.start()
 
     def _load_or_create_token(self) -> str:
         try:
@@ -267,6 +293,7 @@ def make_handler(ctx: PortalContext):
                     return self._send({"ok": True, "cards": ctx.vault.list_cards_public()})
                 if path == "/api/settings":
                     settings = ctx.vault.save_settings(body)
+                    ctx.sync_proxy()
                     return self._send({"settings": settings, "vault": ctx.vault.public_status()})
                 if path == "/api/tokens/revoke":
                     ok = ctx.tokens.revoke(str(body.get("token_id") or ""))
@@ -330,6 +357,7 @@ def main(open_browser: bool = True) -> None:
             webbrowser.open(already)
         return
     server, ctx = create_server()
+    ctx.sync_proxy()
     url = f"http://127.0.0.1:{server.server_port}/#{ctx.token}"
     print(f"Relay Admin Portal running at: {url}")
     print("Keep this window open while using the portal. Press Ctrl+C to stop.")

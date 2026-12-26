@@ -14,6 +14,7 @@ if __name__ == "__main__":
         webbrowser.open(already)
     else:
         server, ctx = admin_portal.create_server()
+        ctx.sync_proxy()
         url = f"http://127.0.0.1:{server.server_port}/#{ctx.token}"
         threading.Timer(0.25, lambda: webbrowser.open(url)).start()
         server.serve_forever()

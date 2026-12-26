@@ -366,6 +366,7 @@ def ensure_local_ca(vault_dir: Path) -> dict:
 
     cert_path = vault_dir / "proxy_ca.pem"
     key_path = vault_dir / "proxy_ca_key.pem"
+    leaf_key_path = vault_dir / "proxy_leaf_key.pem"
     if not (cert_path.is_file() and key_path.is_file()):
         vault_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -399,7 +400,23 @@ def ensure_local_ca(vault_dir: Path) -> dict:
     else:
         cert = x509.load_pem_x509_certificate(cert_path.read_bytes())
 
-    spki_der = cert.public_key().public_bytes(
+    # Dedicated shared leaf key so Chrome's --ignore-certificate-errors-spki-list matches every leaf cert.
+    if not leaf_key_path.is_file():
+        leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        with os.fdopen(
+            os.open(str(leaf_key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb"
+        ) as f:
+            f.write(
+                leaf_key.private_bytes(
+                    serialization.Encoding.PEM,
+                    serialization.PrivateFormat.TraditionalOpenSSL,
+                    serialization.NoEncryption(),
+                )
+            )
+    else:
+        leaf_key = serialization.load_pem_private_key(leaf_key_path.read_bytes(), password=None)
+
+    spki_der = leaf_key.public_key().public_bytes(
         serialization.Encoding.DER,
         serialization.PublicFormat.SubjectPublicKeyInfo,
     )
@@ -407,6 +424,7 @@ def ensure_local_ca(vault_dir: Path) -> dict:
     return {
         "cert_path": str(cert_path),
         "key_path": str(key_path),
+        "leaf_key_path": str(leaf_key_path),
         "spki_sha256_b64": spki_b64,
     }
 
@@ -415,12 +433,12 @@ def _mint_leaf_ssl_context(vault_dir: Path, hostname: str) -> ssl.SSLContext:
     import ipaddress
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
-    from cryptography.hazmat.primitives.asymmetric import rsa
     from cryptography.x509.oid import NameOID
 
-    ca_cert = x509.load_pem_x509_certificate((vault_dir / "proxy_ca.pem").read_bytes())
-    ca_key = serialization.load_pem_private_key((vault_dir / "proxy_ca_key.pem").read_bytes(), password=None)
-    leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    ca_info = ensure_local_ca(vault_dir)
+    ca_cert = x509.load_pem_x509_certificate(Path(ca_info["cert_path"]).read_bytes())
+    ca_key = serialization.load_pem_private_key(Path(ca_info["key_path"]).read_bytes(), password=None)
+    leaf_key = serialization.load_pem_private_key(Path(ca_info["leaf_key_path"]).read_bytes(), password=None)
     now = datetime.datetime.now(datetime.timezone.utc)
     try:
         san = x509.IPAddress(ipaddress.ip_address(hostname))
