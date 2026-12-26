@@ -319,6 +319,49 @@ _CLICK_SEL_JS = """(sel) => {
 }"""
 
 
+def _flow_guidance(flow: str, proxy_url: Optional[str]) -> str:
+    if flow == "token_proxy":
+        return (
+            f"ACTIVE FLOW: token_proxy (external local browser + proxy {proxy_url or 'http://127.0.0.1:8888'}). "
+            "Do NOT use browser_navigate/payment_pay() for checkout here — payment_pay() is disabled in token_proxy mode. "
+            "Use your OWN browser running on the SAME local machine routed through proxy_url, call "
+            "issue_one_time_card(merchant_origin=...), and enter the synthetic card in that proxied browser. "
+            "If your browser runs in a remote cloud sandbox that cannot reach 127.0.0.1, stop immediately and ask "
+            "the user to switch Checkout Flow Mode to 'Obscura Inject' (or 'Both Flows') in Relay Portal → Guardrails."
+        )
+    if flow == "both":
+        return (
+            f"ACTIVE FLOW: both. For remote/cloud agents (like ChatGPT Desktop), use Relay's built-in Obscura tools "
+            f"(browser_navigate -> checkout_inspect -> payment_pay). If your own browser runs locally and can reach "
+            f"{proxy_url or 'http://127.0.0.1:8888'}, you may alternatively call issue_one_time_card(merchant_origin=...)."
+        )
+    return (
+        "ACTIVE FLOW: obscura_inject (recommended). Use Relay's built-in Obscura tools "
+        "(browser_navigate -> browser_snapshot/click/fill -> checkout_inspect -> payment_pay). "
+        "Do NOT call issue_one_time_card() unless the user enables Flow B in Relay Portal → Guardrails."
+    )
+
+
+def _startup_instructions() -> str:
+    try:
+        vs = VaultStore()
+        settings = vs.load_settings()
+        flow = settings.get("checkout_flow", "obscura_inject")
+        port = int(settings.get("proxy_port", 8888) or 8888)
+        flow_line = _flow_guidance(flow, f"http://127.0.0.1:{port}" if flow in ("token_proxy", "both") else None)
+    except Exception:
+        flow_line = _flow_guidance("obscura_inject", None)
+    return (
+        "Relay is a privacy-preserving checkout MCP server backed by an encrypted local multi-card vault. "
+        f"{flow_line} "
+        "Always call engine_status() FIRST to confirm the current live checkout_flow (it can change anytime in the Admin Portal). "
+        "For normal non-password flows like mobile number, email, name, shipping address, or user-shared OTP, "
+        "enter them directly with browser_fill/browser_type and click Continue. "
+        "Call request_handover(reason=...) ONLY when absolutely necessary (passwords, SSO/passkey, 3DS, CAPTCHA). "
+        "NEVER ask the user for real card number, CVV, expiry, or account passwords in chat."
+    )
+
+
 def _validate_url(url: str, allow_localhost: bool = True) -> tuple[str, str]:
     p = urlsplit(url.strip())
     if not p.hostname or p.username is not None or any(c.isspace() or c == "\\" for c in url):
@@ -620,6 +663,17 @@ class RelayRuntime:
 
         self.proxy = DetokenizingProxy(self.tokens, port=port, on_event=_on_proxy_event)
         return self.proxy.start()
+
+    def sync_proxy_to_settings(self) -> Optional[str]:
+        flow = self.vault.load_settings().get("checkout_flow", "obscura_inject")
+        if flow in ("token_proxy", "both"):
+            try:
+                return self.ensure_proxy_running()
+            except Exception:
+                return None
+        if self.proxy:
+            self.stop_proxy()
+        return None
 
     def stop_proxy(self) -> None:
         if self.proxy:
@@ -1159,27 +1213,21 @@ async def lifespan(_app: FastMCP):
 app = FastMCP(
     "Relay",
     lifespan=lifespan,
-    instructions=(
-        "Relay is a privacy-preserving checkout browser powered by Obscura and a local encrypted multi-card vault. "
-        "You can browse any HTTPS merchant, add items to cart, fill shipping/contact fields, and inspect checkouts. "
-        "DO NOT call `request_handover()` unnecessarily! For normal non-password flows like entering a mobile number, "
-        "email, name, shipping address, or an OTP code that the user shares with you, enter them directly with "
-        "`browser_fill`/`browser_type` and click Continue yourself. "
-        "Call `request_handover(reason=...)` ONLY when absolutely necessary — such as account password entry, "
-        "Google SSO/passkey sign-in, bank 3DS verification screens, or CAPTCHA challenges. "
-        "NEVER ask the user for card number, CVV, expiry, or account passwords in chat, and NEVER type dummy card "
-        "details into payment fields. When you reach a checkout page with card fields, call `payment_pay()` — "
-        "Relay retrieves the user's default card locally, fills & masks it without ever exposing it to you, and submits "
-        "when auto-submit is enabled. After autofill or during handover, raw page reads and screenshots stay locked."
-    ),
+    instructions=_startup_instructions(),
 )
 
 
 @app.tool(annotations=READONLY)
 async def engine_status() -> dict:
-    """Check Relay, Obscura browser status, handover state, and non-sensitive local vault configuration."""
+    """Check Relay, Obscura browser status, active checkout_flow guidance, proxy URL, and vault summary.
+
+    ALWAYS call this first so you know whether to use Flow A (Obscura + payment_pay)
+    or Flow B (external local browser via proxy + issue_one_time_card).
+    """
     t0 = time.monotonic()
     b = runtime.browser
+    flow = runtime.vault.load_settings().get("checkout_flow", "obscura_inject")
+    proxy_url = runtime.sync_proxy_to_settings()
     res = {
         "mode": "live_merchant",
         "engine": b.info.name if b else "unavailable",
@@ -1189,8 +1237,10 @@ async def engine_status() -> dict:
         "payment_locked": runtime.payment_locked,
         "handover_active": runtime.handover_active,
         "handover_status": runtime.handover_status,
-        "checkout_flow": runtime.vault.load_settings().get("checkout_flow", "obscura_inject"),
-        "proxy_url": runtime.proxy.url if (runtime.proxy and runtime.proxy.port) else None,
+        "checkout_flow": flow,
+        "flow_guidance": _flow_guidance(flow, proxy_url),
+        "proxy_running": proxy_url is not None,
+        "proxy_url": proxy_url,
         "vault": runtime.vault.public_status(),
     }
     runtime.log_event("engine_status", {}, res, "ok", t0)
@@ -1231,7 +1281,15 @@ async def browser_navigate(
         runtime.current_url = clean_url
         runtime._write_handover_file()
         shot = await runtime.maybe_save_debug_screenshot("navigate")
-        res = {"origin": origin, "url": clean_url, "status": runtime._scrub(out)[:500]}
+        flow = settings.get("checkout_flow", "obscura_inject")
+        res = {"origin": origin, "url": clean_url, "checkout_flow": flow, "status": runtime._scrub(out)[:500]}
+        if flow == "token_proxy":
+            proxy_url = runtime.sync_proxy_to_settings()
+            res["warning"] = (
+                f"checkout_flow is 'token_proxy': payment_pay() is disabled on this built-in Obscura browser. "
+                f"To pay, either use an external local browser routed through {proxy_url or 'http://127.0.0.1:8888'} "
+                f"with issue_one_time_card(), or switch Relay Portal → Guardrails to 'Obscura Inject' / 'Both Flows'."
+            )
         runtime.log_event("browser_navigate", {"url": clean_url, "wait_until": wait_until}, res, "ok", t0, screenshot=shot)
         return res
 
