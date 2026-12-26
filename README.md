@@ -39,8 +39,8 @@ flowchart LR
 ## Features
 
 - **Zero-Leak Security Boundary:** Real PAN, CVV, and expiry never enter LLM context. `browser_evaluate`, cookies, storage state, console logs, and raw network logs are never exposed to the agent.
-- **Built-in Chrome CDP Automation (Zero Extra Deps):** Pure-Python stdlib WebSocket CDP client (`lab/cdp_client.py`) drives the isolated proxied Chrome window directly — no Playwright, no Node.js, no computer-control plugin.
-- **One-Time Origin-Bound Token Cards:** Flow B mints single-use, Luhn-valid synthetic cards bound to one exact merchant origin with TTL expiry, automatic burn after first use, `403 token_origin_mismatch` blocking, and response scrubbing (including escaped JSON echoes).
+- **Built-in Chrome CDP Automation (Zero Extra Deps):** Pure-Python stdlib WebSocket CDP client (`lab/cdp_client.py`) drives the isolated proxied Chrome window directly (`1280×900` default viewport, auto-follows `target="_blank"` tabs, detects SPA clickable `<div>`/`<span>` action buttons like `Add to cart` / `Place Order` / `Continue`) — no Playwright, no Node.js, no computer-control plugin.
+- **One-Time Same-Site Token Cards:** Flow B mints single-use, Luhn-valid synthetic cards bound to the merchant's site (`eTLD+1` same-site matching so sibling payment/API subdomains work automatically across any merchant, while blocking cross-site phishing with `403 token_origin_mismatch`, scheme downgrades, and cross-port localhost leaks). Preserves the public 6-digit BIN by default (`token_preserve_bin`, opt-out in Guardrails) so country/network/BIN checks (RuPay, domestic Visa/MC, 15-digit Amex) pass cleanly; CVV-gated burn prevents pre-submit `/verify` calls from burning tokens early; responses are scrubbed of echoed card data.
 - **Scoped Ephemeral TLS Trust:** Local CA + shared leaf key (`~/.relay/proxy_leaf_key.pem`) lets Chrome trust only the single isolated checkout window — never modifies Windows, macOS, or Linux OS trust stores or system proxies.
 - **Multi-Card Encrypted Vault:** Store multiple cards locally (**Windows DPAPI** via built-in `ctypes`, zero passphrase needed; **Scrypt + AES-256-GCM** via `RELAY_VAULT_PASSPHRASE` on macOS/Linux) and choose your default card in one click.
 - **Minimal-Friction OTP / Login Handover:** Agents enter normal details (**mobile number, email, shipping address, user-shared OTPs**) directly. For passwords, SSO/passkeys, bank 3DS, or CAPTCHAs, Flow A uses `request_handover()` with a **live clickable full-screen viewport** in the Companion Portal (and Flow B runs right in the visible Chrome window!).
@@ -181,7 +181,7 @@ Use the exact same `mcpServers.relay` JSON block above in:
 | `launch_proxied_browser` / `close_proxied_browser` | Flow B | Auto-launch / clean up isolated local Chrome with proxy + scoped SPKI trust + CDP |
 | `chrome_navigate` / `chrome_snapshot` / `chrome_screenshot` | Flow B | Read and navigate the isolated proxied Chrome window (zero computer-control dep) |
 | `chrome_click` / `chrome_fill` / `chrome_type` / `chrome_press_key` / `chrome_scroll` | Flow B | Operate Chrome directly via built-in stdlib CDP (blocks entering real card numbers) |
-| `issue_one_time_card` | Flow B | Mint a single-use, origin-bound synthetic token card for the proxied Chrome window |
+| `issue_one_time_card` | Flow B | Mint a single-use, same-site token card (BIN-preserving by default, opt-out via `token_preserve_bin`) for the proxied Chrome window |
 | `list_one_time_cards` / `revoke_one_time_card` | Flow B | Inspect masked token statuses or revoke active tokens |
 
 ---
