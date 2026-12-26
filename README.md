@@ -1,6 +1,6 @@
 # Relay
 
-**Zero-leak checkout MCP server for any AI agent — powered by [Obscura](https://github.com/hpk-labs/obscura) and an encrypted local card vault.**
+**Zero-leak checkout MCP server for any AI agent — supporting both Headless Obscura mode and Local Proxied Chrome + One-Time Token mode.**
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-22c55e.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-38bdf8.svg)](pyproject.toml)
@@ -9,49 +9,52 @@
 
 **Live site:** [shubhamverma27.github.io/relay](https://shubhamverma27.github.io/relay/)
 
-Relay lets MCP-compatible agents (ChatGPT Desktop, Claude Desktop, Cursor, custom agents) browse merchants, manage carts, and complete card checkouts **without ever seeing, reading, or screenshotting your card number, CVV, expiry, or account passwords**.
+Relay lets MCP-compatible agents (**ChatGPT Desktop**, **Claude Desktop**, **Claude Code**, **Cursor**, **Windsurf**, and custom MCP agents) browse real merchants and complete card checkouts **without ever seeing, reading, or screenshotting your card number, CVV, expiry, or account passwords**.
 
 ---
 
-## How It Works
+## Two Checkout Flows (Configurable in Guardrails)
+
+Switch between flows anytime inside the **Companion Portal → Guardrails** (or enable **Both Flows**):
+
+| Flow | Best For | How It Works |
+| --- | --- | --- |
+| **Flow A · Obscura Headless** (`obscura_inject`) | Lightweight headless checkouts, minimal setup, no Chrome needed | Relay wraps [Obscura](https://github.com/hpk-labs/obscura). Agent calls `payment_pay()`, Relay injects & visually masks your real default card directly in the DOM, hard-locks snapshots/screenshots, and polls confirmation adaptively. |
+| **Flow B · Local Proxied Chrome + One-Time Token** (`token_proxy`) | Full real Chrome compatibility, visible checkout window, sites that need standard Chromium | Relay auto-launches an **isolated Chrome/Edge/Brave/Chromium** window routed through Relay's local proxy (`127.0.0.1:8888`) with scoped leaf-cert TLS trust (`--ignore-certificate-errors-spki-list`). Relay drives Chrome directly via **built-in zero-dependency CDP tools (`chrome_*`)** — no computer-control plugin or Playwright required. Agent calls `issue_one_time_card(merchant_origin)`, types only a **single-use fake token card**, and the proxy swaps it for your real card in-flight, burns the token, and scrubs the response. |
+| **Both Flows Enabled** (`both`) | Testing and power users | Agents can use either `payment_pay()` (Obscura) or `launch_proxied_browser` + `chrome_*` + `issue_one_time_card` (local Chrome + proxy). |
 
 ```mermaid
 flowchart LR
-    Agent["AI Agent (MCP Client)"] -->|"MCP stdio"| Proxy["Relay MCP Proxy"]
-    Proxy -->|"Allowed tools + redaction"| Obscura["Obscura Browser"]
-    Proxy -->|"payment_pay"| Vault["Encrypted Local Vault - DPAPI / AES-GCM"]
-    Vault -.->|"Inject & mask directly"| Obscura
-    Owner["Owner"] -->|"Cards, Logs & Handover"| Portal["Local Admin Portal - 127.0.0.1:8787"]
-    Portal -->|"Tokenized bridge"| Proxy
+    Agent["AI Agent (MCP Client)"] -->|"MCP stdio"| Relay["Relay MCP Server"]
+    Relay -->|"Flow A: allowed tools + redaction"| Obscura["Obscura Headless Browser"]
+    Relay -->|"Flow B: built-in CDP (chrome_*)"| Chrome["Isolated Local Chrome"]
+    Chrome -->|"HTTPS via 127.0.0.1:8888"| Proxy["Local Detokenization Proxy"]
+    Vault["Encrypted Local Vault - DPAPI / AES-GCM"] -.->|"Inject & mask"| Obscura
+    Vault -.->|"Swap one-time token in-flight"| Proxy
+    Owner["Owner"] -->|"Cards, Logs & Handover"| Portal["Companion Portal - 127.0.0.1:8787"]
 ```
-
-1. **Agent browses freely** (`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_fill`, `browser_screenshot`).
-2. **Normal inputs stay frictionless** — agents enter mobile numbers, emails, shipping addresses, and user-shared OTPs directly.
-3. **Minimal-friction Handover** — for passwords, SSO/passkeys, bank 3DS, or CAPTCHAs, `request_handover()` pauses the agent so you can interact directly on a **live clickable Obscura viewport** in the local Admin Portal (or import session cookies).
-4. **One-shot `payment_pay()`** — locks out agent reads/screenshots, injects your **default stored card** with native setters + visual masking (`-webkit-text-security: disc`), submits if `auto_submit` is enabled, polls the confirmation page adaptively, and returns only `{state, order_id, brand, last4, amount, currency}`.
 
 ---
 
 ## Features
 
-- **Zero-Leak MCP Boundary:** `browser_evaluate`, cookies, storage state, console logs, and raw network requests are never exposed to the agent.
-- **Multi-Card Encrypted Vault:** Save multiple cards locally (Windows DPAPI via built-in `ctypes`, zero extra deps on Windows; Scrypt + AES-256-GCM fallback elsewhere) and pick your default card from the web portal.
-- **Local Companion Portal:** Offline-first UI (`Open Admin Portal.pyw` / `start_admin.py`) with zero external CDN dependencies:
-  - **Payment Vault (first tab)** — tactile multi-card tiles, one-click default switching, add/delete, and inline local Edit & Reveal.
-  - **Live Session** — clickable Obscura viewport with **Full Screen mode** (`Esc` to exit), modal-first controls, React input sync, cookie/storage import, and **Resume Agent**.
-  - **Guardrails** — `Auto-Submit` vs `Dry Run` mode cards, spending limit presets, post-submit adaptive wait slider, domain allowlist chips, and debug screenshot toggle.
-  - **MCP Inspector** — split live stream of scrubbed request/response JSON, latencies, status pills, and local debug screenshots.
-  - **Persistent Left Rail** — always-visible MCP session status (`CONNECTED` / `HANDOVER` / `LOCKED` / `OFFLINE`) and **Abort Session** kill switch.
-- **Universal Checkout Detector:** Supports `INR`, `USD`, `EUR`, `GBP`, `JPY`, `CAD`, `AUD`, `SGD`, combined (`MM/YY`, `MM/YYYY`, `MMYY`) or split `<input>`/`<select>` expiry fields, 3DS/OTP detection, receipt `order_id` extraction, and cross-origin payment iframe detection.
-- **Adaptive Confirmation Polling:** Checks immediately (`0 ms`) after submit and backs off up to `confirm_wait_seconds` (default `12s`); `payment_status()` re-inspects the live page on slow gateways.
+- **Zero-Leak Security Boundary:** Real PAN, CVV, and expiry never enter LLM context. `browser_evaluate`, cookies, storage state, console logs, and raw network logs are never exposed to the agent.
+- **Built-in Chrome CDP Automation (Zero Extra Deps):** Pure-Python stdlib WebSocket CDP client (`lab/cdp_client.py`) drives the isolated proxied Chrome window directly — no Playwright, no Node.js, no computer-control plugin.
+- **One-Time Origin-Bound Token Cards:** Flow B mints single-use, Luhn-valid synthetic cards bound to one exact merchant origin with TTL expiry, automatic burn after first use, `403 token_origin_mismatch` blocking, and response scrubbing (including escaped JSON echoes).
+- **Scoped Ephemeral TLS Trust:** Local CA + shared leaf key (`~/.relay/proxy_leaf_key.pem`) lets Chrome trust only the single isolated checkout window — never modifies Windows, macOS, or Linux OS trust stores or system proxies.
+- **Multi-Card Encrypted Vault:** Store multiple cards locally (**Windows DPAPI** via built-in `ctypes`, zero passphrase needed; **Scrypt + AES-256-GCM** via `RELAY_VAULT_PASSPHRASE` on macOS/Linux) and choose your default card in one click.
+- **Minimal-Friction OTP / Login Handover:** Agents enter normal details (**mobile number, email, shipping address, user-shared OTPs**) directly. For passwords, SSO/passkeys, bank 3DS, or CAPTCHAs, Flow A uses `request_handover()` with a **live clickable full-screen viewport** in the Companion Portal (and Flow B runs right in the visible Chrome window!).
+- **Local Companion Portal (`127.0.0.1:8787`):** Offline-first UI (zero external CDNs) with **Payment Vault**, **Live Session**, **Guardrails**, and **MCP Inspector** (live scrubbed JSON logs + local debug screenshots).
+- **Universal Checkout Detector:** Supports `INR`, `USD`, `EUR`, `GBP`, `JPY`, `CAD`, `AUD`, `SGD`, combined/split expiry fields, 3DS/OTP detection, receipt `order_id` extraction, and adaptive post-submit confirmation polling (`0 ms` initial check).
 
 ---
 
 ## Quick Start (Windows, macOS & Linux)
 
 ### Prerequisites
-- Python 3.11+ (with `pip`; `Tcl/Tk` optional — only needed for the Windows `Setup Relay.pyw` GUI)
-- Extracted [Obscura](https://github.com/hpk-labs/obscura) release for your OS (`obscura.exe` alongside its worker & DLLs on Windows, or `chmod +x obscura` on macOS/Linux)
+- **Python 3.11+** (with `pip`; `Tcl/Tk` optional — only for the Windows `Setup Relay.pyw` GUI)
+- **For Flow A (Obscura Headless):** Extracted [Obscura](https://github.com/hpk-labs/obscura) release (`obscura.exe` + worker/DLLs on Windows, or `chmod +x obscura` on macOS/Linux)
+- **For Flow B (Local Proxied Chrome):** Any Chromium-based browser (**Chrome, Edge, Brave, or Chromium**) — auto-detected on Windows, macOS, and Linux (override with `RELAY_CHROME_BIN`)
 
 ### 1. Clone & Install
 
@@ -70,33 +73,53 @@ git clone https://github.com/shubhamverma27/relay.git
 cd relay
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
-chmod +x /path/to/obscura
+chmod +x /path/to/obscura   # if using Flow A
 ```
 
-### 2. Add Your Cards in the Companion Portal
+### 2. Add Your Cards & Choose Your Flow in the Companion Portal
 
-- **Windows:** Double-click `Open Admin Portal.pyw`, or run `.venv\Scripts\python.exe start_admin.py` (uses **Windows DPAPI** — no passphrase required).
-- **macOS / Linux:** Set a vault passphrase (8+ characters, encrypts `~/.relay/vault.bin` with **Scrypt + AES-256-GCM**) and launch the portal:
-  ```bash
-  export RELAY_VAULT_PASSPHRASE="your-strong-passphrase"
-  .venv/bin/python start_admin.py
-  ```
+**Windows (uses DPAPI — no passphrase required):**
+```powershell
+.venv\Scripts\python.exe start_admin.py
+# Or double-click "Open Admin Portal.pyw"
+```
 
-In the portal, open **Payment Vault** to add one or more cards, and for your first live test enable **Dry run** or set a low **Max amount limit** under **Guardrails**.
+**macOS / Linux (uses Scrypt + AES-256-GCM):**
+```bash
+export RELAY_VAULT_PASSPHRASE="your-strong-passphrase"
+.venv/bin/python start_admin.py
+```
 
-### 3. Connect Your MCP Client
+Inside the portal:
+1. **Payment Vault:** Add one or more cards and mark one as **Default**.
+2. **Guardrails:** Pick **Flow A · Obscura Inject**, **Flow B · One-Time Token Proxy**, or **Both Flows Enabled**.
+3. For your first live test, consider enabling **Dry run** or setting a low **Max amount limit**.
 
-Add Relay as a local stdio MCP server (see `Desktop prompt.example.txt` for a ChatGPT Desktop prompt template).
+---
+
+## Connect Your MCP Client
+
+### ChatGPT Desktop
+1. Open `Desktop prompt.example.txt` (or the auto-generated `Desktop prompt.txt` from `Setup Relay.pyw`).
+2. Replace `<PATH_TO_REPO>` and `<PATH_TO_OBSCURA>` with your local paths (on macOS/Linux also add `RELAY_VAULT_PASSPHRASE` and use `.venv/bin/python`).
+3. Paste into **Plugin Creator** in ChatGPT Desktop to install your personal local stdio plugin.
+4. Start by asking: *"Check Relay `engine_status` and confirm which checkout flow is active."*
+
+### Claude Desktop
+Add Relay to your `claude_desktop_config.json`:
+- **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+- **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+- **Linux:** `~/.config/Claude/claude_desktop_config.json`
 
 **Windows:**
 ```json
 {
   "mcpServers": {
     "relay": {
-      "command": "<PATH_TO_REPO>\\.venv\\Scripts\\python.exe",
-      "args": ["-X", "utf8", "<PATH_TO_REPO>\\start_mcp.py"],
+      "command": "C:\\path\\to\\relay\\.venv\\Scripts\\python.exe",
+      "args": ["-X", "utf8", "C:\\path\\to\\relay\\start_mcp.py"],
       "env": {
-        "OBSCURA_BIN": "<PATH_TO_OBSCURA>/obscura.exe",
+        "OBSCURA_BIN": "C:/path/to/obscura.exe",
         "RELAY_ALLOW_LOCALHOST": "1"
       }
     }
@@ -109,10 +132,10 @@ Add Relay as a local stdio MCP server (see `Desktop prompt.example.txt` for a Ch
 {
   "mcpServers": {
     "relay": {
-      "command": "<PATH_TO_REPO>/.venv/bin/python",
-      "args": ["-X", "utf8", "<PATH_TO_REPO>/start_mcp.py"],
+      "command": "/path/to/relay/.venv/bin/python",
+      "args": ["-X", "utf8", "/path/to/relay/start_mcp.py"],
       "env": {
-        "OBSCURA_BIN": "<PATH_TO_OBSCURA>/obscura",
+        "OBSCURA_BIN": "/path/to/obscura",
         "RELAY_VAULT_PASSPHRASE": "<YOUR_VAULT_PASSPHRASE>",
         "RELAY_ALLOW_LOCALHOST": "1"
       }
@@ -121,49 +144,59 @@ Add Relay as a local stdio MCP server (see `Desktop prompt.example.txt` for a Ch
 }
 ```
 
+### Claude Code (CLI)
+```bash
+# macOS / Linux (adapt paths on Windows)
+claude mcp add relay \
+  -e OBSCURA_BIN=/path/to/obscura \
+  -e RELAY_VAULT_PASSPHRASE="<YOUR_VAULT_PASSPHRASE>" \
+  -e RELAY_ALLOW_LOCALHOST=1 \
+  -- /path/to/relay/.venv/bin/python -X utf8 /path/to/relay/start_mcp.py
+```
+
+### Cursor / Windsurf / Other MCP Clients
+Use the exact same `mcpServers.relay` JSON block above in:
+- **Cursor:** `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project)
+- **Windsurf:** `~/.codeium/windsurf/mcp_config.json`
+- **VS Code (MCP / Copilot):** `.vscode/mcp.json` (under `"servers"` instead of `"mcpServers"`)
+
+### Handling Login, OTP & 3DS Challenges
+- **Mobile number, email, shipping address, user-shared OTP:** Relay lets the agent enter these directly and click **Continue**.
+- **Passwords, Google SSO / passkeys, bank 3DS, CAPTCHAs:**
+  - In **Flow A (Obscura):** the agent calls `request_handover()` → open **Companion Portal → Live Session**, interact directly (or click **Full Screen**), then click **Resume Agent**.
+  - In **Flow B (Local Chrome):** complete it right in the visible isolated Chrome window, then tell the agent to continue.
+
 ---
 
-## MCP Tools
+## MCP Tools Reference
 
-| Tool | Purpose |
-| --- | --- |
-| `engine_status` | Obscura status, lock/handover state, and non-sensitive vault summary |
-| `browser_navigate` | Navigate to any HTTPS URL (or `localhost` for testing) |
-| `browser_snapshot` / `browser_markdown` | Sanitized page view (blocked while locked or in handover) |
-| `browser_screenshot` | PNG capture **before** autofill/handover (hard-blocked once locked) |
-| `browser_click` / `browser_fill` / `browser_type` | Interact with non-payment fields (blocks card numbers & payment fields) |
-| `checkout_inspect` | Detect card fields, totals, currency, submit button, and payment iframes |
-| `payment_pay` | Fill & mask default card from vault, submit if enabled, confirm adaptively |
-| `payment_status` | Re-check live confirmation page and return `state` + `order_id` |
-| `payment_reset` | Close locked checkout page and return to `idle` |
-| `request_handover` / `handover_status` | Pause agent for private login/SSO/3DS/CAPTCHA in the Admin Portal |
-| `issue_one_time_card` | **Flow B:** Mint a single-use token card bound to one merchant origin for an agent's own browser |
-| `list_one_time_cards` / `revoke_one_time_card` | Inspect masked token card statuses or revoke active tokens |
-
-### Flow B (One-Time Token Proxy) — HTTP vs. HTTPS
-
-- **Plain HTTP (`localhost` / `127.0.0.1`):** Works out of the box. Pass `--proxy-bypass-list="<-loopback>"` so Chrome routes loopback traffic through `127.0.0.1:8888`.
-- **HTTPS merchants (e.g. live stores):** Requires a **dedicated browser session with scoped certificate trust** for Relay's local CA (`~/.relay/proxy_ca.pem`), generated via **Admin Portal → Guardrails → Generate Local CA** (or automatically when `issue_one_time_card` is called for an `https://` origin). Do **not** install the CA or proxy system-wide — launch an isolated browser profile instead:
-
-```powershell
-# Windows (same flags work on macOS/Linux with your Chrome/Chromium binary path)
-chrome --user-data-dir="$env:TEMP\relay-agent-chrome" `
-  --proxy-server="http://127.0.0.1:8888" `
-  --proxy-bypass-list="<-loopback>" `
-  --ignore-certificate-errors-spki-list=<SPKI_HASH>
-```
+| Tool | Flow | Purpose |
+| --- | --- | --- |
+| `engine_status` | Both | Returns active `checkout_flow`, dynamic `flow_guidance`, `proxy_url`, Obscura status, and safe vault summary |
+| `browser_navigate` / `browser_snapshot` / `browser_markdown` | Flow A | Browse and read pages in Obscura (locked after autofill or during handover) |
+| `browser_click` / `browser_fill` / `browser_type` / `browser_screenshot` | Flow A | Interact with non-payment fields (blocks direct card entry & post-fill screenshots) |
+| `checkout_inspect` | Flow A | Detect card fields, currency/total, submit button, payment iframes, and order receipts |
+| `payment_pay` / `payment_status` / `payment_reset` | Flow A | Fill & mask default card, submit if enabled, adaptively poll confirmation |
+| `request_handover` / `handover_status` | Flow A | Pause agent for private password/SSO/3DS/CAPTCHA entry in Companion Portal |
+| `launch_proxied_browser` / `close_proxied_browser` | Flow B | Auto-launch / clean up isolated local Chrome with proxy + scoped SPKI trust + CDP |
+| `chrome_navigate` / `chrome_snapshot` / `chrome_screenshot` | Flow B | Read and navigate the isolated proxied Chrome window (zero computer-control dep) |
+| `chrome_click` / `chrome_fill` / `chrome_type` / `chrome_press_key` / `chrome_scroll` | Flow B | Operate Chrome directly via built-in stdlib CDP (blocks entering real card numbers) |
+| `issue_one_time_card` | Flow B | Mint a single-use, origin-bound synthetic token card for the proxied Chrome window |
+| `list_one_time_cards` / `revoke_one_time_card` | Flow B | Inspect masked token statuses or revoke active tokens |
 
 ---
 
 ## Running Tests
 
-Tests run against an isolated temp vault and synthetic test card (`4242...`) — your saved `~/.relay` vault is never touched:
+Tests use an isolated temp vault and synthetic test card (`4242...`) — your `~/.relay` vault is never touched:
 
 **Windows:**
 ```powershell
 $env:OBSCURA_BIN = "C:/path/to/obscura.exe"
 .venv\Scripts\python.exe -X utf8 lab\test_relay_server.py
 .venv\Scripts\python.exe -X utf8 lab\test_admin_and_handover.py
+.venv\Scripts\python.exe -X utf8 lab\test_token_proxy.py
+.venv\Scripts\python.exe -X utf8 lab\test_cdp_live.py
 ```
 
 **macOS / Linux:**
@@ -172,19 +205,19 @@ export OBSCURA_BIN="/path/to/obscura"
 export RELAY_VAULT_PASSPHRASE="test-passphrase-value"
 .venv/bin/python -X utf8 lab/test_relay_server.py
 .venv/bin/python -X utf8 lab/test_admin_and_handover.py
+.venv/bin/python -X utf8 lab/test_token_proxy.py
+.venv/bin/python -X utf8 lab/test_cdp_live.py
 ```
 
 ---
 
 ## Security & Limitations
 
-See [SECURITY.md](SECURITY.md) for the full threat model. Key highlights:
-- **Never commit** `.relay/`, `vault.bin`, `admin_token`, `bridge.json`, `events.jsonl`, screenshots, or `Desktop prompt.txt` (all excluded by `.gitignore`).
-- **Auto-submit risk:** Without a per-order approval prompt, prompt injection on untrusted pages could invoke `payment_pay()`. Use `max_amount`, `allowed_origins`, `dry_run`, or a **virtual/single-use card**.
-- **Hosted/cloud version:** Do not store raw PAN/CVV on your own servers — swap in a PCI-compliant vault/tokenization proxy.
-- **Cross-origin PCI iframes:** Stripe Elements / Razorpay / Adyen card iframes cannot be autofilled from top-frame Obscura context yet; Relay detects and reports `iframe_checkout_not_supported`.
-
----
+See [SECURITY.md](SECURITY.md) for the full threat model:
+- **Never commit** `.relay/`, `vault.bin`, `admin_token`, `bridge.json`, `tokens.json`, `proxy_ca*.pem`, `proxy_leaf_key.pem`, `events.jsonl`, screenshots, or `Desktop prompt.txt`.
+- **Auto-submit risk:** Without a per-order confirmation prompt, prompt injection on an untrusted page could trigger `payment_pay()` or `issue_one_time_card()`. Use `max_amount`, `allowed_origins`, `dry_run`, or a **virtual/single-use card**.
+- **Hosted/cloud deployments:** Never store raw PAN/CVV on your own servers — swap in a PCI-compliant vault/tokenization proxy (e.g., Evervault, Basis Theory, VGS, Skyflow).
+- **Flow A cross-origin PCI iframes:** Stripe Elements / Razorpay / Adyen iframes cannot be filled from Obscura's top-frame context yet — use **Flow B (Local Proxied Chrome + One-Time Token)** for full Chromium compatibility.
 
 ## License
 

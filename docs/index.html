@@ -417,21 +417,21 @@
       </div>
 
       <div class="tile col-4 reveal">
-        <div class="tile-ico">🖥️</div>
-        <h3>Full-Screen Live Handover</h3>
-        <p>Normal flows like phone numbers and shared OTPs stay automatic. For passwords, SSO, 3DS, or CAPTCHAs, expand the live Obscura view full-screen and click directly.</p>
+        <div class="tile-ico">🌐</div>
+        <h3>Flow A · Obscura Headless</h3>
+        <p>Lightweight Rust headless browser with DOM-level card masking, hard screenshot lockout, and live full-screen handover for SSO, 3DS, and CAPTCHAs.</p>
+      </div>
+
+      <div class="tile col-4 reveal">
+        <div class="tile-ico">🔑</div>
+        <h3>Flow B · Proxied Chrome + Token</h3>
+        <p>Auto-launches isolated Chrome with scoped TLS trust and built-in zero-dep CDP tools. Swaps a single-use token card for your real card in-flight.</p>
       </div>
 
       <div class="tile col-4 reveal">
         <div class="tile-ico">📟</div>
-        <h3>Live MCP Inspector</h3>
-        <p>Desktop agent apps hide raw stdio JSON payloads and tool screenshots. Inspect every scrubbed call, latency, status pill, and local screenshot in real time.</p>
-      </div>
-
-      <div class="tile col-4 reveal">
-        <div class="tile-ico">⚡</div>
-        <h3>Adaptive Confirmation Polling</h3>
-        <p>Checks the live page immediately after submit (0 ms sleep) and backs off up to your wait budget. Slow gateways keep updating via <code>payment_status()</code>.</p>
+        <h3>MCP Inspector &amp; Guardrails</h3>
+        <p>Live scrubbed JSON payloads, local debug screenshots, spending caps, domain allowlists, and one-click switching between Flow A, Flow B, or Both.</p>
       </div>
     </div>
   </section>
@@ -475,16 +475,16 @@
     </div>
     <div class="qs-card reveal">
       <div class="qs-tabs">
-        <button class="qs-tab active" data-qs="1">1. Install</button>
-        <button class="qs-tab" data-qs="2">2. Companion Portal</button>
-        <button class="qs-tab" data-qs="3">3. MCP Config</button>
+        <button class="qs-tab active" data-qs="1">1. Install (All OS)</button>
+        <button class="qs-tab" data-qs="2">2. Portal &amp; Flows</button>
+        <button class="qs-tab" data-qs="3">3. ChatGPT / Claude / Cursor</button>
       </div>
       <div class="qs-body">
         <button class="copy-btn" id="copy-qs">Copy</button>
         <div class="qs-pane active" data-pane="1"><pre>git clone https://github.com/shubhamverma27/relay.git
 cd relay
 
-# Windows
+# Windows (PowerShell)
 python -m venv .venv &amp;&amp; .venv\Scripts\python.exe -m pip install -r requirements.txt
 
 # macOS / Linux
@@ -494,19 +494,26 @@ python3 -m venv .venv &amp;&amp; .venv/bin/python -m pip install -r requirements
 
 # macOS / Linux (Scrypt + AES-256-GCM)
 export RELAY_VAULT_PASSPHRASE="your-strong-passphrase"
-.venv/bin/python start_admin.py</pre></div>
-        <div class="qs-pane" data-pane="3"><pre>{
+.venv/bin/python start_admin.py
+
+# In Guardrails, pick: Flow A (Obscura Headless) | Flow B (Proxied Chrome + Token) | Both</pre></div>
+        <div class="qs-pane" data-pane="3"><pre># Add to Claude Desktop, Cursor (~/.cursor/mcp.json), Windsurf, or ChatGPT Desktop Plugin Creator:
+{
   "mcpServers": {
     "relay": {
-      "command": "&lt;PATH_TO_REPO&gt;\\.venv\\Scripts\\python.exe",
-      "args": ["-X", "utf8", "&lt;PATH_TO_REPO&gt;\\start_mcp.py"],
+      "command": "&lt;PATH_TO_REPO&gt;/.venv/bin/python",
+      "args": ["-X", "utf8", "&lt;PATH_TO_REPO&gt;/start_mcp.py"],
       "env": {
-        "OBSCURA_BIN": "&lt;PATH_TO_OBSCURA&gt;/obscura.exe",
+        "OBSCURA_BIN": "&lt;PATH_TO_OBSCURA&gt;/obscura",
+        "RELAY_VAULT_PASSPHRASE": "&lt;MAC_OR_LINUX_ONLY&gt;",
         "RELAY_ALLOW_LOCALHOST": "1"
       }
     }
   }
-}</pre></div>
+}
+
+# Claude Code CLI:
+# claude mcp add relay -e RELAY_ALLOW_LOCALHOST=1 -- &lt;PYTHON&gt; -X utf8 &lt;REPO&gt;/start_mcp.py</pre></div>
       </div>
     </div>
   </section>

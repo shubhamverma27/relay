@@ -25,9 +25,10 @@ def build_prompt(exe: str) -> str:
     return (
         "@plugin-creator Create and install a personal Desktop-only plugin named Relay for my Windows computer. "
         "Use this existing local stdio MCP server configuration exactly. Use local execution only, without any tunnel or hosted service. "
-        "Verify engine_status and report the result. Never ask me for card details or account passwords in chat. "
+        "Always verify engine_status first to see which checkout flow is active: Flow A (Obscura headless + payment_pay) or Flow B "
+        "(launch_proxied_browser + chrome_* CDP tools + issue_one_time_card). Never ask me for card details or account passwords in chat. "
         "For normal flows like mobile number, email, address, clicking Continue, or OTP I share with you, enter them directly. "
-        "Only call request_handover when absolutely necessary (password entry, SSO/passkey, 3DS, or CAPTCHA). Use payment_pay when checking out.\n"
+        "Only call request_handover when absolutely necessary (password entry, SSO/passkey, 3DS, or CAPTCHA).\n"
         + json.dumps({"mcpServers": {"relay": cfg}}, indent=2)
     )
 
