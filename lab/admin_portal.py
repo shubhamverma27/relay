@@ -316,7 +316,7 @@ def make_handler(ctx: PortalContext):
                     return self._send({"ca": ensure_local_ca(ctx.vault.dir)})
                 if path == "/api/tokens/launch_browser":
                     proxy_url = ctx.sync_proxy() or f"http://127.0.0.1:{ctx.vault.load_settings().get('proxy_port', 8888)}"
-                    url = str(body.get("url") or "https://www.flipkart.com")
+                    url = str(body.get("url") or "about:blank")
                     return self._send(ctx.proxied_browser.launch(url=url, proxy_url=proxy_url))
                 if path == "/api/tokens/close_browser":
                     return self._send(ctx.proxied_browser.close())

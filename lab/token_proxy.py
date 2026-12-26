@@ -76,6 +76,54 @@ def generate_token_cvv(length: int = 3) -> str:
     return "".join(str(secrets.randbelow(10)) for _ in range(max(3, min(length, 4))))
 
 
+_MULTI_LABEL_TLDS = frozenset({
+    "co.in", "net.in", "org.in", "gov.in", "ac.in", "gen.in", "firm.in",
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au",
+    "co.nz", "co.jp", "ne.jp", "or.jp", "com.sg", "com.br", "com.mx",
+    "co.za", "com.hk", "com.tw", "com.tr", "co.kr",
+})
+
+
+def _registrable_domain(host: str) -> str:
+    h = (host or "").strip(".").lower()
+    if not h or h == "localhost":
+        return h
+    # IPv4 / IPv6 literals must match strictly.
+    if re.fullmatch(r"[\d.]+", h) or ":" in h:
+        return h
+    parts = h.split(".")
+    if len(parts) <= 2:
+        return h
+    last2 = ".".join(parts[-2:])
+    if last2 in _MULTI_LABEL_TLDS and len(parts) >= 3:
+        return ".".join(parts[-3:])
+    return last2
+
+
+def _origin_matches(bound_origin: str, attempt_origin: str) -> bool:
+    """Allow exact origin OR same-site sibling subdomain (e.g. www.shop.com -> payments.shop.com).
+
+    Strictly blocks cross-site hosts (e.g. evil.com or shop.com.evil.com) and scheme downgrades.
+    Localhost / IP literals require exact scheme + host + port.
+    """
+    b = urllib.parse.urlsplit(bound_origin.rstrip("/").lower())
+    a = urllib.parse.urlsplit(attempt_origin.rstrip("/").lower())
+    if not b.scheme or not a.scheme or b.scheme != a.scheme:
+        return False
+    if b.netloc == a.netloc:
+        return True
+    b_host, a_host = (b.hostname or "").lower(), (a.hostname or "").lower()
+    if not b_host or not a_host:
+        return False
+    # Never broaden localhost or IP-literal origins across ports/hosts.
+    if b_host == "localhost" or re.fullmatch(r"[\d.]+", b_host) or ":" in b_host:
+        return False
+    if (b.port or None) != (a.port or None):
+        return False
+    return _registrable_domain(b_host) == _registrable_domain(a_host)
+
+
 def _norm_origin(url_or_origin: str) -> str:
     p = urllib.parse.urlsplit((url_or_origin or "").strip())
     if not p.scheme or not p.hostname:
@@ -239,7 +287,7 @@ class TokenStore:
         with self._lock:
             items = self._load()
             self._prune_statuses(items)
-            return any(t["status"] == "active" and t["bound_origin"] == norm for t in items)
+            return any(t["status"] == "active" and _origin_matches(t["bound_origin"], norm) for t in items)
 
     def _load_real_card(self, card_id: str) -> Optional[CardRecord]:
         cards = self.vault._load_raw_cards()
@@ -282,8 +330,8 @@ class TokenStore:
                 if not pan_re.search(text):
                     continue
 
-                # Token PAN appeared! Enforce strict origin binding!
-                if t["bound_origin"] != norm:
+                # Token PAN appeared! Enforce same-site origin binding (blocks cross-site phishing).
+                if not _origin_matches(t["bound_origin"], norm):
                     t["status"] = "blocked_origin"
                     self._save(items)
                     return (
@@ -658,7 +706,7 @@ class DetokenizingProxy:
                 socks = [self.connection, upstream]
                 try:
                     while True:
-                        r, _, _ = select.select(socks, [], [], 60)
+                        r, _, _ = select.select(socks, [], [], 120)
                         if not r:
                             break
                         for s in r:
@@ -679,10 +727,15 @@ class DetokenizingProxy:
                     except OSError:
                         pass
 
+        class _ProxyServer(ThreadingHTTPServer):
+            daemon_threads = True
+            allow_reuse_address = True
+            request_queue_size = 64
+
         try:
-            self.server = ThreadingHTTPServer(("127.0.0.1", self.requested_port), Handler)
+            self.server = _ProxyServer(("127.0.0.1", self.requested_port), Handler)
         except OSError:
-            self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            self.server = _ProxyServer(("127.0.0.1", 0), Handler)
         self.port = self.server.server_port
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         return self.url

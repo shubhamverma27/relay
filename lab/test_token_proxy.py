@@ -19,6 +19,7 @@ from token_proxy import (
     DetokenizingProxy,
     TokenStore,
     _mint_leaf_ssl_context,
+    _origin_matches,
     build_proxied_browser_args,
     ensure_local_ca,
     find_chromium_browser,
@@ -168,7 +169,7 @@ class TokenProxyTests(unittest.TestCase):
         self.assertTrue(Path(ca["leaf_key_path"]).is_file())
         self.assertTrue(len(ca["spki_sha256_b64"]) >= 40)
         # Ensure leaf context builds cleanly for any hostname.
-        ctx = _mint_leaf_ssl_context(self.vault.dir, "www.flipkart.com")
+        ctx = _mint_leaf_ssl_context(self.vault.dir, "payments.merchant.example")
         self.assertIsNotNone(ctx)
         # Verify Chrome args builder includes all required scoped flags.
         args = build_proxied_browser_args(
@@ -176,12 +177,25 @@ class TokenProxyTests(unittest.TestCase):
             str(self.vault.dir / "profile"),
             "http://127.0.0.1:8888",
             ca["spki_sha256_b64"],
-            "https://www.flipkart.com",
+            "https://merchant.example",
         )
         self.assertIn("--proxy-server=http://127.0.0.1:8888", args)
         self.assertIn("--proxy-bypass-list=<-loopback>", args)
         self.assertIn(f"--ignore-certificate-errors-spki-list={ca['spki_sha256_b64']}", args)
-        self.assertEqual(args[-1], "https://www.flipkart.com")
+        self.assertEqual(args[-1], "https://merchant.example")
+
+    def test_same_site_subdomain_matching(self):
+        # Same-site sibling subdomains work on ANY merchant without hardcoding API hosts.
+        self.assertTrue(_origin_matches("https://www.merchant.com", "https://www.merchant.com"))
+        self.assertTrue(_origin_matches("https://www.merchant.com", "https://payments.merchant.com"))
+        self.assertTrue(_origin_matches("https://www.merchant.com", "https://1.api.merchant.com"))
+        self.assertTrue(_origin_matches("https://www.merchant.co.in", "https://pay.merchant.co.in"))
+        # Cross-site phishing, suffix tricks, scheme downgrades, and localhost cross-port remain blocked.
+        self.assertFalse(_origin_matches("https://www.merchant.com", "https://evil.com"))
+        self.assertFalse(_origin_matches("https://www.merchant.com", "https://merchant.com.evil.com"))
+        self.assertFalse(_origin_matches("https://www.merchant.co.in", "https://www.other.co.in"))
+        self.assertFalse(_origin_matches("https://www.merchant.com", "http://payments.merchant.com"))
+        self.assertFalse(_origin_matches("http://127.0.0.1:8001", "http://127.0.0.1:8002"))
 
 
 if __name__ == "__main__":
