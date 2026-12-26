@@ -155,31 +155,90 @@ _SNAPSHOT_JS = r"""((maxChars) => {
     return '';
   };
   const labels = Array.from(document.querySelectorAll('label'));
+  const ACTION_RE = /^(add to cart|buy now|buy at [₹$€£\d,.]+|place order|proceed( to (checkout|pay|buy))?|continue|checkout|login|log in|sign in|request otp|verify( otp)?|submit|pay( now| [₹$€£\d,.]+)?|apply( coupon)?|confirm( order)?|use email(-id)?|next|save|deliver here)$/i;
+  const hasClickHandler = e => {
+    if (typeof e.onclick === 'function') return true;
+    try {
+      for (const k of Object.keys(e)) {
+        if (k.startsWith('__reactProps') && e[k] && typeof e[k].onClick === 'function') return true;
+      }
+    } catch {}
+    return false;
+  };
+
+  const modal = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog[open]')).find(visible);
+  const inModal = e => modal && modal.contains(e);
+
+  const candidates = [];
+  const seenEls = new Set();
+  const addCand = (e, synthetic) => {
+    if (!e || seenEls.has(e) || !visible(e)) return;
+    seenEls.add(e);
+    candidates.push({ e, synthetic });
+  };
+
+  for (const e of document.querySelectorAll('a[href], button, input, select, textarea, [role="button"]')) {
+    addCand(e, false);
+  }
+  // Detect SPA/React-Native-Web clickable <div>/<span> controls (e.g. Flipkart Add to cart / Place Order / Use Email-ID).
+  for (const e of document.querySelectorAll('div, span')) {
+    if (seenEls.has(e) || !visible(e)) continue;
+    const raw = clean(e.innerText || e.textContent || '');
+    if (!raw || raw.length < 2 || raw.length > 32) continue;
+    if (e.children.length > 2) continue;
+    const isAction = ACTION_RE.test(raw);
+    const hasHandler = hasClickHandler(e);
+    if (!isAction) continue;
+    // Prefer the deepest matching element unless this node itself owns a click handler and no child does.
+    const childMatches = Array.from(e.children).some(ch => {
+      const ct = clean(ch.innerText || ch.textContent || '');
+      return ct && ct === raw && (ACTION_RE.test(ct) || hasClickHandler(ch));
+    });
+    if (childMatches && !hasHandler) continue;
+    if (e.closest && e.closest('a[href], button, [role="button"]')) continue;
+    addCand(e, true);
+  }
+
   const labelFor = e => {
     const l = labels.find(x => (e.id && attr(x, 'for') === e.id) || x.contains(e));
     return clean(l ? l.textContent : (attr(e, 'aria-label') || e.placeholder || e.innerText || e.textContent || e.name || ''));
   };
 
-  const modal = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"], dialog[open]')).find(visible);
-  const inModal = e => modal && modal.contains(e);
-  const els = Array.from(document.querySelectorAll('a[href], button, input, select, textarea, [role="button"]')).filter(visible);
-  els.sort((a, b) => (inModal(b) ? 1 : 0) - (inModal(a) ? 1 : 0));
+  const score = (item) => {
+    const e = item.e;
+    const tag = e.tagName.toLowerCase();
+    const lbl = labelFor(e);
+    let s = 0;
+    if (inModal(e)) s += 100;
+    if (ACTION_RE.test(lbl)) s += 40;
+    if (['input', 'select', 'textarea'].includes(tag)) s += 30;
+    if (tag === 'button' || attr(e, 'role') === 'button' || item.synthetic) s += 20;
+    return s;
+  };
+  candidates.sort((a, b) => score(b) - score(a));
 
   const controls = [];
-  for (const e of els) {
+  const labelCounts = new Map();
+  for (const item of candidates) {
+    const e = item.e;
+    const tag = e.tagName.toLowerCase();
     const t = (e.type || '').toLowerCase();
+    const lbl = labelFor(e).slice(0, 70);
+    if (!lbl && !['input', 'textarea', 'select'].includes(tag)) continue;
+    const key = (ACTION_RE.test(lbl) ? 'act:' : 'gen:') + lbl.toLowerCase();
+    const count = labelCounts.get(key) || 0;
+    if (lbl && count >= (ACTION_RE.test(lbl) ? 3 : 2)) continue;
     const sel = selector(e);
     if (!sel) continue;
-    const lbl = labelFor(e).slice(0, 70);
-    if (!lbl && !['input', 'textarea', 'select'].includes(e.tagName.toLowerCase())) continue;
+    labelCounts.set(key, count + 1);
     controls.push({
-      tag: e.tagName.toLowerCase(),
-      type: t || undefined,
+      tag,
+      type: t || (item.synthetic ? 'clickable' : undefined),
       label: (inModal(e) ? '[Modal] ' : '') + lbl,
       selector: sel,
       autocomplete: attr(e, 'autocomplete') || undefined,
     });
-    if (controls.length >= 60) break;
+    if (controls.length >= 80) break;
   }
 
   const text = clean(document.body ? document.body.innerText : '').slice(0, maxChars);

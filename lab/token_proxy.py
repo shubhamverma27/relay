@@ -760,6 +760,7 @@ def build_proxied_browser_args(
         f"--ignore-certificate-errors-spki-list={spki_b64}",
         "--no-first-run",
         "--no-default-browser-check",
+        "--window-size=1280,900",
     ]
     if cdp_port:
         args.append(f"--remote-debugging-port={int(cdp_port)}")
