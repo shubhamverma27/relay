@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Syntax check
+        run: >
+          python -m py_compile
+          start_mcp.py start_admin.py check_config.py check_local.py
+          "Setup Relay.pyw" "Open Admin Portal.pyw"
+          lab/vault_store.py lab/redact.py lab/history_store.py
+          lab/admin_portal.py lab/relay_server.py lab/upstream.py
+          lab/test_relay_server.py lab/test_admin_and_handover.py
+      - name: Unit tests (no Obscura binary required)
+        env:
+          RELAY_VAULT_PASSPHRASE: "ci-test-passphrase-value"
+        run: |
+          python -X utf8 lab/test_relay_server.py RelayEndToEndTests.test_vault_and_redaction
+          python -X utf8 lab/test_admin_and_handover.py AdminAndHandoverTests.test_multicard_portal_and_auth

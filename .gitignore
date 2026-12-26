@@ -1,0 +1,30 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+
+# Local Relay secrets, vaults, tokens, and debug captures
+.relay/
+.relay-test/
+vault.bin
+admin_token
+bridge.json
+handover_state.json
+settings.json
+events.jsonl
+*.png.b64
+history/
+
+# User-specific local paths & generated desktop prompt
+Desktop prompt.txt
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

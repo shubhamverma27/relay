@@ -1,0 +1,1334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay — Local Companion Portal</title>
+<style>
+  :root {
+    --primary: #00355F;
+    --primary-c: #0F4C81;
+    --on-primary: #FFFFFF;
+    --secondary: #006A61;
+    --secondary-c: #CCFBF1;
+    --on-secondary-c: #004D46;
+    --warning: #B45309;
+    --warning-c: #FEF3C7;
+    --on-warning-c: #78350F;
+    --success: #047857;
+    --success-c: #D1FAE5;
+    --on-success-c: #065F46;
+    --error: #BA1A1A;
+    --error-c: #FFDAD6;
+    --on-error-c: #93000A;
+
+    --bg: #F4F7FA;
+    --surface: #FFFFFF;
+    --surface-low: #EDF1F6;
+    --surface-mid: #E5EAF1;
+    --surface-high: #DCE2EB;
+    --inverse: #14181F;
+    --inverse-on: #F0F4F8;
+
+    --text: #191C1F;
+    --muted: #525965;
+    --outline: #727780;
+    --border: #C8CFD9;
+    --border-soft: #DCE2EB;
+
+    --font-head: "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-body: "Instrument Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --font-mono: "Source Code Pro", "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
+
+    --r-sm: 6px;
+    --r: 8px;
+    --r-md: 12px;
+    --r-lg: 16px;
+    --r-full: 9999px;
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 var(--font-body);
+    display: flex;
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Icons */
+  .ico { width: 18px; height: 18px; flex-shrink: 0; display: inline-block; vertical-align: middle; }
+  .ico-sm { width: 14px; height: 14px; }
+
+  /* Persistent Left Rail (240px) */
+  aside {
+    width: 248px;
+    flex-shrink: 0;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+    padding: 18px 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 18px;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+  }
+  .rail-top { display: flex; flex-direction: column; gap: 20px; }
+  .brand-row { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand-name { font: 700 18px/1 var(--font-head); letter-spacing: -0.3px; color: var(--text); display: block; }
+  .brand-ver { font: 500 11px/1.4 var(--font-mono); color: var(--muted); }
+
+  /* Session Status Card */
+  .session-box {
+    background: var(--surface-low);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--r-md);
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .session-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .kicker { font: 600 10.5px/1 var(--font-mono); letter-spacing: 0.6px; text-transform: uppercase; color: var(--muted); }
+  .session-client { display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; font-weight: 600; }
+  .session-lock { display: flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--secondary); }
+  .session-lock.warn { color: var(--on-warning-c); }
+
+  /* Navigation */
+  nav { display: flex; flex-direction: column; gap: 4px; }
+  nav button {
+    width: 100%; border: 0; background: transparent; color: var(--muted);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 10px 12px; border-radius: var(--r-md);
+    font: 600 14px/1.2 var(--font-body); cursor: pointer;
+    transition: background 100ms ease-out, color 100ms ease-out;
+  }
+  nav button .nav-l { display: flex; align-items: center; gap: 10px; }
+  nav button:hover { background: var(--surface-low); color: var(--text); }
+  nav button.active { background: var(--primary); color: var(--on-primary); }
+  .dot-badge { width: 8px; height: 8px; border-radius: 50%; background: var(--warning); display: inline-block; }
+  nav button.active .dot-badge { box-shadow: 0 0 0 2px var(--on-primary); }
+  .num-pill {
+    font: 600 11px/1 var(--font-mono); padding: 3px 7px; border-radius: var(--r-full);
+    background: var(--surface-mid); color: var(--muted);
+  }
+  nav button.active .num-pill { background: rgba(255,255,255,0.2); color: #fff; }
+
+  .rail-foot { border-top: 1px solid var(--border-soft); padding-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .enc-row { display: flex; justify-content: space-between; align-items: center; padding: 0 4px; font-size: 11.5px; color: var(--muted); }
+  .enc-row code { font: 600 11px var(--font-mono); color: var(--secondary); }
+
+  /* Status Badges */
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: var(--r-full);
+    font: 600 10.5px/1.1 var(--font-mono); letter-spacing: 0.3px; text-transform: uppercase;
+  }
+  .badge-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .b-ok, .b-paid { background: var(--success-c); color: var(--on-success-c); }
+  .b-warn, .b-handover, .b-challenge_required, .b-uncertain { background: var(--warning-c); color: var(--on-warning-c); }
+  .b-info, .b-dry_run, .b-submitted { background: var(--secondary-c); color: var(--on-secondary-c); }
+  .b-err, .b-error, .b-blocked, .b-declined { background: var(--error-c); color: var(--on-error-c); }
+  .b-neutral { background: var(--surface-mid); color: var(--muted); }
+  .b-cobalt { background: #E0ECFF; color: var(--primary); }
+
+  /* Buttons */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+    padding: 8px 14px; border-radius: var(--r);
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    font: 600 13.5px/1.2 var(--font-body); cursor: pointer;
+    transition: background 100ms ease-out, border-color 100ms ease-out, opacity 100ms ease-out;
+    white-space: nowrap;
+  }
+  .btn:hover { background: var(--surface-low); border-color: var(--outline); }
+  .btn.primary { background: var(--primary); color: var(--on-primary); border-color: var(--primary); }
+  .btn.primary:hover { background: var(--primary-c); border-color: var(--primary-c); }
+  .btn.teal { background: var(--secondary); color: #fff; border-color: var(--secondary); }
+  .btn.teal:hover { opacity: 0.92; }
+  .btn.danger { background: var(--error); color: #fff; border-color: var(--error); }
+  .btn.danger-outline { background: var(--surface); color: var(--error); border-color: var(--border); }
+  .btn.danger-outline:hover { background: var(--error-c); border-color: #f3b5ae; }
+  .btn.sm { padding: 6px 10px; font-size: 12.5px; }
+  .btn.icon-only { width: 32px; height: 32px; padding: 0; }
+  .btn.full { width: 100%; }
+
+  /* Main Area */
+  .shell { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .page { display: none; flex: 1; flex-direction: column; min-height: 0; }
+  .page.active { display: flex; }
+
+  .topbar {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 16px 28px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  }
+  .topbar-title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .topbar h1 { margin: 0; font: 700 22px/1.2 var(--font-head); letter-spacing: -0.35px; }
+  .topbar p { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+  .topbar-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+  .content { padding: 24px 28px; flex: 1; display: flex; flex-direction: column; gap: 22px; max-width: 1440px; width: 100%; }
+
+  /* Cards & Panels */
+  .module {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    padding: 20px;
+  }
+  .module h2 { margin: 0; font: 600 17px/1.3 var(--font-head); letter-spacing: -0.15px; }
+  .module-sub { margin: 3px 0 0; font-size: 13px; color: var(--muted); }
+
+  /* Payment Vault Grid */
+  .cards-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 18px; }
+  .vault-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg);
+    padding: 14px; display: flex; flex-direction: column; gap: 12px;
+    transition: transform 100ms ease-out, border-color 100ms ease-out;
+  }
+  .vault-card:hover { transform: translateY(-2px); border-color: var(--outline); }
+  .vault-card.is-default { border: 2px solid var(--primary); }
+  .card-face {
+    border-radius: var(--r-md); padding: 18px; min-height: 158px;
+    display: flex; flex-direction: column; justify-content: space-between;
+    position: relative; overflow: hidden;
+    background: var(--primary); color: #fff;
+  }
+  .card-face.mastercard { background: var(--inverse); color: #fff; }
+  .card-face.amex { background: var(--surface-high); color: var(--text); border: 1px solid var(--border); }
+  .card-face.rupay { background: #004D46; color: #fff; }
+  .card-face .face-top { display: flex; justify-content: space-between; align-items: center; position: relative; z-index: 1; }
+  .card-face .face-mid { display: flex; align-items: center; gap: 8px; position: relative; z-index: 1; }
+  .card-face .face-num { font: 500 15px/1.3 var(--font-mono); letter-spacing: 1.5px; font-variant-numeric: tabular-nums; margin-bottom: 4px; }
+  .card-face .face-bot { display: flex; justify-content: space-between; font-size: 12.5px; opacity: 0.92; position: relative; z-index: 1; }
+  .card-face .deco-rings { position: absolute; right: -10px; top: -12px; opacity: 0.16; pointer-events: none; }
+  .default-pill {
+    font: 700 10px/1 var(--font-mono); letter-spacing: 0.5px; text-transform: uppercase;
+    padding: 5px 10px; border-radius: var(--r-full);
+    background: var(--secondary); color: #fff; border: 0; cursor: default;
+  }
+  .set-def-btn {
+    font: 600 11px/1 var(--font-body); padding: 5px 10px; border-radius: var(--r-full);
+    background: rgba(255,255,255,0.16); color: inherit; border: 1px solid rgba(255,255,255,0.28); cursor: pointer;
+  }
+  .card-face.amex .set-def-btn { background: #fff; border-color: var(--border); color: var(--text); }
+  .set-def-btn:hover { background: var(--secondary); color: #fff; border-color: var(--secondary); }
+  .vault-card footer { display: flex; justify-content: space-between; align-items: center; padding: 0 2px; }
+
+  .edit-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 18px; align-items: start; }
+  .field-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .field label { display: block; font-size: 12px; font-weight: 600; color: var(--text); margin-bottom: 5px; }
+  input[type=text], input[type=password], input[type=number], textarea, select {
+    width: 100%; padding: 9px 12px; border-radius: var(--r);
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    font: 13.5px/1.3 var(--font-body); outline: none;
+  }
+  input.mono, textarea.mono { font-family: var(--font-mono); font-size: 12.5px; }
+  input:focus, textarea:focus, select:focus { border-color: var(--primary); box-shadow: 0 0 0 2px rgba(0,53,95,0.1); }
+  .divider { border-top: 1px solid var(--border-soft); margin: 16px 0; }
+
+  /* Step Indicator Pill */
+  .steps-pill {
+    display: flex; align-items: center; gap: 8px;
+    background: var(--surface-low); border: 1px solid var(--border-soft);
+    border-radius: var(--r-full); padding: 6px 14px;
+    font: 600 11.5px/1 var(--font-body); color: var(--muted);
+  }
+  .steps-pill .done { color: var(--secondary); }
+  .steps-pill .now { background: var(--warning-c); color: var(--on-warning-c); padding: 3px 9px; border-radius: var(--r-full); }
+
+  /* Live Session / Browser Workbench */
+  .workbench { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(300px, 1fr); gap: 18px; align-items: start; }
+  .browser-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg);
+    overflow: hidden; display: flex; flex-direction: column;
+  }
+  .browser-card.is-fullscreen {
+    position: fixed; inset: 0; z-index: 60; border-radius: 0; border: 0;
+  }
+  .browser-chrome {
+    background: var(--surface-low); border-bottom: 1px solid var(--border);
+    padding: 8px 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .url-bar {
+    flex: 1; min-width: 180px; display: flex; align-items: center; gap: 7px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--r);
+    padding: 0 8px; height: 32px;
+  }
+  .url-bar input {
+    border: 0; padding: 0; background: transparent; box-shadow: none !important;
+    font: 12px/1 var(--font-mono); color: var(--text);
+  }
+  .privacy-strip {
+    background: var(--warning-c); color: var(--on-warning-c);
+    border-bottom: 1px solid #f0d78c;
+    padding: 6px 14px; font-size: 12px; font-weight: 600;
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  }
+  .viewport-wrap {
+    flex: 1; background: #E9EEF4; min-height: 440px;
+    display: grid; place-items: center; position: relative; overflow: auto;
+  }
+  .browser-card.is-fullscreen .viewport-wrap { min-height: calc(100vh - 105px); }
+  .viewport-wrap img { width: 100%; height: auto; display: block; cursor: crosshair; }
+  .browser-card.is-fullscreen .viewport-wrap img { max-height: calc(100vh - 110px); width: auto; max-width: 100%; }
+  .inline-type {
+    padding: 10px 14px; background: var(--surface-low); border-top: 2px solid var(--primary);
+    display: flex; align-items: center; gap: 8px;
+  }
+
+  .ctrl-card { background: var(--surface-low); border: 1px solid var(--border-soft); border-radius: var(--r); padding: 9px; margin-bottom: 8px; }
+  .ctrl-card label { font-size: 11.5px; font-weight: 600; color: var(--muted); display: block; margin-bottom: 5px; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+
+  /* Guardrails */
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
+  .mode-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
+  .mode-btn {
+    text-align: left; padding: 14px; border-radius: var(--r-md); cursor: pointer;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    display: flex; flex-direction: column; gap: 5px; font: inherit;
+  }
+  .mode-btn.selected { border: 2px solid var(--primary); background: var(--surface-low); }
+  .mode-btn strong { font-size: 14px; display: flex; justify-content: space-between; align-items: center; }
+  .mode-btn span { font-size: 12.5px; color: var(--muted); line-height: 1.4; }
+  .toggle-row {
+    display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    padding: 12px 14px; background: var(--surface-low); border: 1px solid var(--border-soft);
+    border-radius: var(--r-md); cursor: pointer;
+  }
+  .toggle-row strong { display: block; font-size: 13.5px; }
+  .toggle-row span { font-size: 12px; color: var(--muted); }
+  .switch {
+    width: 40px; height: 22px; appearance: none; background: var(--border); border-radius: 999px;
+    position: relative; cursor: pointer; transition: background 120ms; flex-shrink: 0; border: 0;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px;
+    border-radius: 50%; background: #fff; transition: transform 120ms; box-shadow: 0 1px 2px rgba(0,0,0,0.2);
+  }
+  .switch:checked { background: var(--secondary); }
+  .switch:checked::after { transform: translateX(18px); }
+  .chip-list { display: flex; flex-wrap: wrap; gap: 7px; margin: 10px 0 12px; }
+  .domain-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+    border-radius: var(--r-full); background: var(--surface-low); border: 1px solid var(--border);
+    font: 500 12px var(--font-mono);
+  }
+  .domain-chip button { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0; font-size: 14px; line-height: 1; }
+  .domain-chip button:hover { color: var(--error); }
+
+  /* MCP Inspector Split View */
+  .filter-bar {
+    background: var(--surface-low); border-bottom: 1px solid var(--border);
+    padding: 10px 28px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .filter-pill {
+    padding: 5px 12px; border-radius: var(--r-full); border: 1px solid var(--border);
+    background: var(--surface); color: var(--muted); font: 600 12px var(--font-body); cursor: pointer;
+  }
+  .filter-pill.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .inspector-grid { display: grid; grid-template-columns: minmax(290px, 5fr) minmax(0, 7fr); gap: 18px; align-items: start; }
+  .stream-box {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg);
+    overflow: hidden; max-height: calc(100vh - 205px); display: flex; flex-direction: column;
+  }
+  .stream-head {
+    padding: 11px 14px; background: var(--surface-low); border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; font-size: 12.5px; font-weight: 600;
+  }
+  .stream-list { overflow-y: auto; }
+  .stream-row {
+    width: 100%; border: 0; border-bottom: 1px solid var(--border-soft); border-left: 3px solid transparent;
+    background: var(--surface); text-align: left; padding: 12px 14px; cursor: pointer;
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  }
+  .stream-row:hover { background: var(--surface-low); }
+  .stream-row.selected { background: var(--surface-low); border-left-color: var(--primary); }
+  .stream-tool { font: 500 12.5px/1.3 var(--font-mono); color: var(--text); display: block; }
+  .stream-meta { font-size: 11.5px; color: var(--muted); }
+  pre.code-box {
+    margin: 0; background: var(--inverse); color: var(--inverse-on);
+    border-radius: var(--r); padding: 13px; overflow: auto; max-height: 250px;
+    font: 12px/1.5 var(--font-mono);
+  }
+  .json-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .shot-preview { width: 100%; border-radius: var(--r-md); border: 1px solid var(--border); display: block; }
+
+  /* Alerts */
+  .alert { padding: 11px 14px; border-radius: var(--r-md); font-size: 13px; border: 1px solid; }
+  .alert.warn { background: var(--warning-c); border-color: #f0d78c; color: var(--on-warning-c); }
+  .alert.info { background: #E6F0FA; border-color: #B8D4F0; color: var(--primary); }
+  .alert.ok { background: var(--success-c); border-color: #9EE6C3; color: var(--on-success-c); }
+
+  /* Modal */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(20, 24, 31, 0.55);
+    display: none; place-items: center; z-index: 70; padding: 20px;
+  }
+  .modal-bg.open { display: grid; }
+  .modal {
+    background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg);
+    width: 100%; max-width: 580px; padding: 22px; display: flex; flex-direction: column; gap: 14px;
+    box-shadow: 0 24px 60px rgba(0,0,0,0.22);
+  }
+  .modal h3 { margin: 0; font: 700 18px var(--font-head); }
+
+  .toast {
+    position: fixed; bottom: 20px; right: 20px; z-index: 80;
+    background: var(--inverse); color: var(--inverse-on);
+    padding: 10px 16px; border-radius: var(--r); font-size: 13px; font-weight: 500;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.2); display: none;
+  }
+
+  @media (max-width: 1024px) {
+    body { flex-direction: column; }
+    aside { width: 100%; height: auto; position: static; flex-direction: row; align-items: center; flex-wrap: wrap; }
+    .rail-foot, .session-box { display: none; }
+    nav { flex-direction: row; flex-wrap: wrap; }
+    .workbench, .edit-grid, .two-col, .inspector-grid, .json-grid, .field-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Persistent Left Rail -->
+<aside>
+  <div class="rail-top">
+    <div class="brand-row">
+      <div class="brand">
+        <svg width="30" height="30" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect width="28" height="28" rx="7" fill="#00355F"/>
+          <path d="M8 9.5H15.5C17.7091 9.5 19.5 11.2909 19.5 13.5C19.5 15.7091 17.7091 17.5 15.5 17.5H8V9.5Z" stroke="#FFFFFF" stroke-width="2"/>
+          <path d="M14.5 17.5L19.5 21.5" stroke="#6BD8CB" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="11.5" cy="13.5" r="1.5" fill="#6BD8CB"/>
+        </svg>
+        <div>
+          <span class="brand-name">Relay</span>
+          <span class="brand-ver">Local · MCP</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="session-box">
+      <div class="session-head">
+        <span class="kicker">MCP Session</span>
+        <span class="badge b-neutral" id="mcp-badge"><span class="badge-dot"></span><span id="mcp-badge-txt">Checking</span></span>
+      </div>
+      <div class="session-client">
+        <span id="mcp-client">Obscura Runtime</span>
+        <span style="font:500 11px var(--font-mono);color:var(--muted);" id="mcp-origin-short">local</span>
+      </div>
+      <div class="session-lock" id="mcp-lock-line">
+        <svg class="ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+        <span id="mcp-lock-txt">Vault ready</span>
+      </div>
+    </div>
+
+    <nav aria-label="Companion navigation">
+      <button data-page="vault" class="active">
+        <span class="nav-l">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/></svg>
+          Payment Vault
+        </span>
+        <span class="num-pill" id="n-cards">0</span>
+      </button>
+      <button data-page="live">
+        <span class="nav-l">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 20h8M12 18v2"/></svg>
+          Live Session
+        </span>
+        <span class="dot-badge" id="ho-dot" hidden title="Handover active"></span>
+      </button>
+      <button data-page="guardrails">
+        <span class="nav-l">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"/><path d="M9.5 12.5l1.7 1.7 3.3-3.7"/></svg>
+          Guardrails
+        </span>
+      </button>
+      <button data-page="inspector">
+        <span class="nav-l">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          MCP Inspector
+        </span>
+        <span class="num-pill" id="n-events">0</span>
+      </button>
+    </nav>
+  </div>
+
+  <div class="rail-foot">
+    <div class="enc-row">
+      <span>Windows DPAPI</span>
+      <code id="enc-label">AES-256</code>
+    </div>
+    <button class="btn danger full" id="btn-abort">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><rect x="9" y="9" width="6" height="6" rx="1"/></svg>
+      Abort Session
+    </button>
+  </div>
+</aside>
+
+<!-- Main Shell -->
+<div class="shell">
+
+  <!-- 1. PAYMENT VAULT (FIRST TAB) -->
+  <section class="page active" id="page-vault">
+    <div class="topbar">
+      <div>
+        <div class="topbar-title">
+          <h1>Payment Vault</h1>
+          <span class="badge b-ok">WINDOWS DPAPI ENCRYPTED</span>
+        </div>
+        <p>Stored locally on this machine. Cards are injected directly into Obscura DOM without entering agent context.</p>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn primary" id="btn-add-card">+ Add Payment Card</button>
+      </div>
+    </div>
+
+    <div class="content">
+      <div class="cards-grid" id="cards-grid"></div>
+
+      <div class="edit-grid" id="editor-section" hidden>
+        <div class="module">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h2 id="ed-title">Edit Card</h2>
+              <p class="module-sub">Reveal decrypted values locally for verification. Never exposed to Obscura or MCP.</p>
+            </div>
+            <button class="btn sm" id="ed-reveal">Reveal Locally</button>
+          </div>
+          <div class="divider"></div>
+          <div class="field-grid">
+            <div class="field"><label>Card Nickname</label><input type="text" id="ed-label"></div>
+            <div class="field"><label>Cardholder Name</label><input type="text" id="ed-holder"></div>
+            <div class="field"><label>Card Number (leave blank to keep)</label><input class="mono" type="password" id="ed-pan" placeholder="•••• •••• •••• ••••" autocomplete="off"></div>
+            <div class="field"><label>Expiry (MM/YY or MM/YYYY)</label><input class="mono" type="text" id="ed-exp" placeholder="09/29" autocomplete="off"></div>
+            <div class="field"><label>CVV (leave blank to keep)</label><input class="mono" type="password" id="ed-cvv" placeholder="•••" autocomplete="off"></div>
+            <div class="field" style="display:flex;align-items:flex-end;">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-bottom:9px;">
+                <input type="checkbox" id="ed-default" style="width:auto;accent-color:var(--primary);"> Set as default checkout card
+              </label>
+            </div>
+          </div>
+          <div class="divider"></div>
+          <div style="display:flex;justify-content:flex-end;gap:10px;">
+            <button class="btn" id="ed-close">Close</button>
+            <button class="btn primary" id="ed-save">Save Changes</button>
+          </div>
+        </div>
+
+        <div class="module" style="background:var(--surface-low);">
+          <h2>Security Boundary</h2>
+          <p class="module-sub" style="margin-bottom:14px;">How Relay protects your stored cards on every autonomous checkout:</p>
+          <div style="display:flex;flex-direction:column;gap:10px;font-size:13px;">
+            <div><strong>1. Local User Binding</strong><br><span style="color:var(--muted);">Encrypted via Windows DPAPI in <code>~/.relay/vault.bin</code>.</span></div>
+            <div><strong>2. Hard Post-Fill Lock</strong><br><span style="color:var(--muted);">Snapshots, DOM reads & screenshots block the instant injection starts.</span></div>
+            <div><strong>3. Zero Secret Logging</strong><br><span style="color:var(--muted);">PAN, CVV, and expiry are scrubbed from MCP Inspector logs.</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 2. LIVE SESSION & HANDOVER (WITH FULL SCREEN) -->
+  <section class="page" id="page-live">
+    <div class="topbar">
+      <div>
+        <div class="topbar-title">
+          <h1>Live Session &amp; Handover</h1>
+          <span class="badge b-neutral" id="live-status-badge">CONNECTING</span>
+        </div>
+        <p id="live-subtitle">Interact directly with Obscura only when needed (password login, SSO/passkey, 3DS, or CAPTCHA).</p>
+      </div>
+      <div class="topbar-actions">
+        <div class="steps-pill" id="live-steps">
+          <span class="done">1. Connected</span><span>›</span>
+          <span id="step-2">2. Ready</span><span>›</span>
+          <span id="step-3">3. Handover</span>
+        </div>
+        <button class="btn" id="btn-takeover">Take Control</button>
+        <button class="btn primary" id="btn-resume">▶ Resume Agent</button>
+      </div>
+    </div>
+
+    <div class="content">
+      <div id="live-banner"></div>
+
+      <div class="workbench">
+        <!-- Left: Clickable Obscura Browser Frame (Full Screen capable) -->
+        <section class="browser-card" id="browser-card">
+          <div class="browser-chrome">
+            <button class="btn icon-only" id="ho-back" title="Back">←</button>
+            <button class="btn icon-only" id="ho-reload" title="Reload">↻</button>
+            <button class="btn icon-only" id="ho-up" title="Scroll Up">↑</button>
+            <button class="btn icon-only" id="ho-dn" title="Scroll Down">↓</button>
+            <div class="url-bar">
+              <svg class="ico-sm" style="color:var(--success)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"/></svg>
+              <input type="text" id="ho-url" placeholder="https://merchant.example">
+            </div>
+            <button class="btn sm" id="ho-go">Go</button>
+            <button class="btn sm" id="ho-open-ext">Open Externally</button>
+            <button class="btn sm" id="ho-cookies-toggle">Import Cookies</button>
+            <label class="btn sm" style="cursor:pointer;">
+              <input type="checkbox" id="ho-auto" checked style="width:auto;accent-color:var(--secondary);"> Live
+            </label>
+            <button class="btn sm primary" id="btn-fullscreen">⤢ Full Screen</button>
+          </div>
+          <div class="privacy-strip">
+            <span>🔒 Private Input Active — Click directly on any button or field; passwords and clicks are never logged to MCP.</span>
+            <span style="font-family:var(--font-mono);font-size:11px;" id="ho-dims">LIVE VIEW</span>
+          </div>
+          <div class="viewport-wrap" id="ho-shot-wrap">
+            <div style="color:var(--muted);padding:32px;text-align:center;">
+              No live Obscura page yet. Start ChatGPT Desktop / Claude with Relay enabled, then click Refresh.
+            </div>
+          </div>
+          <div class="inline-type" id="ho-inline" hidden>
+            <span style="font-size:12px;font-weight:600;color:var(--primary);" id="ho-inline-lbl">Typing into field:</span>
+            <input type="text" id="ho-inline-val" placeholder="Enter value and press Enter" autocomplete="off" style="flex:1;">
+            <button class="btn sm primary" id="ho-inline-send">Send</button>
+            <button class="btn sm" id="ho-inline-close">Done</button>
+          </div>
+        </section>
+
+        <!-- Right: Modal-First Controls & Cookie Import -->
+        <div style="display:flex;flex-direction:column;gap:16px;">
+          <div class="module">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <h2>Interactive Controls</h2>
+              <button class="btn sm" id="ho-refresh">Refresh</button>
+            </div>
+            <p class="module-sub" style="margin-bottom:12px;">Active modals appear first. Keys &amp; values go straight to Obscura.</p>
+            <div class="wrap" style="margin-bottom:12px;">
+              <button class="btn sm" data-key="Enter">Enter</button>
+              <button class="btn sm" data-key="Tab">Tab</button>
+              <button class="btn sm" data-key="Escape">Escape</button>
+              <button class="btn sm danger-outline" id="btn-cancel-ho">Close Page</button>
+            </div>
+            <div id="ho-controls"><span class="module-sub">Waiting for live page…</span></div>
+          </div>
+
+          <div class="module" id="cookies-panel" hidden>
+            <h2>Import Cookies / Storage State</h2>
+            <p class="module-sub" style="margin-bottom:10px;">Paste Playwright/Obscura storage state JSON for SSO, passkey, or CAPTCHA logins completed in your own browser.</p>
+            <textarea class="mono" id="ho-storage" rows="4" placeholder='{"cookies":[...],"origins":[...]}'></textarea>
+            <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+              <button class="btn sm" id="ho-cookies-close">Cancel</button>
+              <button class="btn sm teal" id="ho-import">Import Session State</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. AUTONOMOUS GUARDRAILS -->
+  <section class="page" id="page-guardrails">
+    <div class="topbar">
+      <div>
+        <div class="topbar-title">
+          <h1>Autonomous Guardrails</h1>
+          <span class="badge b-cobalt">LOCAL POLICY</span>
+        </div>
+        <p>Control execution mode, spending caps, allowed merchant domains, adaptive timing, and debug capture.</p>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn primary" id="btn-save-settings">Save Guardrails</button>
+      </div>
+    </div>
+
+    <div class="content">
+      <div class="alert warn">
+        <strong>Auto-submit reminder:</strong> Without a per-order approval prompt, prompt injection on an untrusted merchant page could trigger <code>payment_pay()</code>. Use a spending cap, strict domain allowlist, or virtual/single-use card for live testing.
+      </div>
+
+      <div class="two-col">
+        <div style="display:flex;flex-direction:column;gap:18px;">
+          <div class="module">
+            <h2>Checkout Execution Mode</h2>
+            <p class="module-sub">Choose whether Relay submits automatically or stops after masked card injection.</p>
+            <div class="mode-grid">
+              <button type="button" class="mode-btn" id="mode-auto">
+                <strong>Auto-Submit <span>⚡</span></strong>
+                <span>Injects default card and clicks Pay automatically within your spending limit.</span>
+              </button>
+              <button type="button" class="mode-btn" id="mode-dry">
+                <strong>Fill &amp; Mask Dry Run <span>🧪</span></strong>
+                <span>Fills &amp; masks card fields, locks screenshots, and stops before submitting.</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="module">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <h2>Per-Payment Spending Limit</h2>
+              <span style="font:600 13px var(--font-mono);color:var(--primary);" id="limit-readout">No cap</span>
+            </div>
+            <p class="module-sub" style="margin-bottom:12px;">Orders above this amount are blocked before vault injection (0 = no cap).</p>
+            <div class="row">
+              <input class="mono" type="number" step="0.01" min="0" id="s-max-amount" placeholder="0">
+              <button class="btn sm" data-limit="0">No cap</button>
+              <button class="btn sm" data-limit="500">500</button>
+              <button class="btn sm" data-limit="2000">2000</button>
+              <button class="btn sm" data-limit="5000">5000</button>
+            </div>
+          </div>
+
+          <div class="module">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <h2>Post-Submit Wait Budget</h2>
+              <span style="font:600 13px var(--font-mono);color:var(--primary);" id="wait-readout">12s</span>
+            </div>
+            <p class="module-sub" style="margin-bottom:12px;">Adaptive polling checks immediately (0 ms), then backs off up to this budget. Slow banks continue resolving via <code>payment_status()</code>.</p>
+            <input type="range" id="s-wait" min="2" max="60" step="1" value="12" style="width:100%;accent-color:var(--primary);">
+            <div style="display:flex;justify-content:space-between;font:11px var(--font-mono);color:var(--muted);margin-top:4px;">
+              <span>2s (Fast)</span><span>12s (Adaptive)</span><span>60s (Slow Bank)</span>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:18px;">
+          <div class="module">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <h2>Merchant Domain Allowlist</h2>
+              <span class="badge b-info" id="allow-mode-badge">ANY HTTPS</span>
+            </div>
+            <p class="module-sub">Leave empty to allow any HTTPS merchant, or add trusted origins (e.g. <code>https://store.example.com</code>).</p>
+            <div class="chip-list" id="domain-chips"></div>
+            <div class="row">
+              <input class="mono" type="text" id="domain-input" placeholder="https://checkout.example.com">
+              <button class="btn sm primary" id="domain-add">Add</button>
+            </div>
+          </div>
+
+          <div class="module" style="display:flex;flex-direction:column;gap:10px;">
+            <h2 style="margin-bottom:4px;">Runtime &amp; Privacy Toggles</h2>
+            <label class="toggle-row">
+              <div><strong>Save debug screenshots</strong><span>Store local PNG captures in <code>~/.relay/history/screenshots/</code> for MCP Inspector.</span></div>
+              <input type="checkbox" class="switch" id="s-shots">
+            </label>
+            <label class="toggle-row">
+              <div><strong>Allow localhost / 127.0.0.1</strong><span>Permit local mock merchant servers for safe development and testing.</span></div>
+              <input type="checkbox" class="switch" id="s-localhost">
+            </label>
+            <div class="field" style="margin-top:6px;">
+              <label>Max history events to retain</label>
+              <input class="mono" type="number" min="20" max="2000" id="s-max-events">
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 4. MCP INSPECTOR (ACTIVITY HISTORY) -->
+  <section class="page" id="page-inspector">
+    <div class="topbar">
+      <div>
+        <div class="topbar-title">
+          <h1>MCP Inspector</h1>
+          <span class="badge b-neutral" id="insp-stats">0 events</span>
+        </div>
+        <p>Live audit trail of every tool call, scrubbed JSON payload, latency, and local debug screenshot hidden by desktop agent apps.</p>
+      </div>
+      <div class="topbar-actions">
+        <label class="btn sm" style="cursor:pointer;">
+          <input type="checkbox" id="hist-auto" checked style="width:auto;accent-color:var(--secondary);"> Live Stream
+        </label>
+        <button class="btn sm" id="hist-refresh">Refresh</button>
+        <button class="btn sm danger-outline" id="hist-clear">Clear History</button>
+      </div>
+    </div>
+
+    <div class="filter-bar">
+      <input type="text" id="hist-search" placeholder="Search tool, origin, payload…" style="max-width:260px;padding:6px 10px;">
+      <button class="filter-pill active" data-filter="all">All</button>
+      <button class="filter-pill" data-filter="ok">OK</button>
+      <button class="filter-pill" data-filter="paid">Paid</button>
+      <button class="filter-pill" data-filter="dry_run">Dry Run</button>
+      <button class="filter-pill" data-filter="handover">Handover</button>
+      <button class="filter-pill" data-filter="blocked">Blocked</button>
+      <button class="filter-pill" data-filter="error">Error</button>
+    </div>
+
+    <div class="content">
+      <div class="inspector-grid">
+        <div class="stream-box">
+          <div class="stream-head">
+            <span>MCP Tool Stream</span>
+            <span style="font:500 11px var(--font-mono);color:var(--muted);">127.0.0.1</span>
+          </div>
+          <div class="stream-list" id="stream-list">
+            <div style="padding:28px;text-align:center;color:var(--muted);font-size:13px;">No tool calls recorded yet.</div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:16px;" id="insp-detail">
+          <div class="module">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;">
+              <div>
+                <h2 id="dt-title">Select an event</h2>
+                <p class="module-sub" id="dt-meta">Click any row on the left to inspect scrubbed request/response JSON and screenshots.</p>
+              </div>
+              <span class="badge b-ok" id="dt-redact">PAN &amp; CVV SCRUBBED</span>
+            </div>
+            <div class="json-grid">
+              <div>
+                <div class="kicker" style="margin-bottom:6px;">Request (Agent → Relay)</div>
+                <pre class="code-box" id="dt-args">{}</pre>
+              </div>
+              <div>
+                <div class="kicker" style="margin-bottom:6px;">Response (Relay → Agent)</div>
+                <pre class="code-box" id="dt-resp">{}</pre>
+              </div>
+            </div>
+          </div>
+
+          <div class="module" id="dt-shot-panel" hidden>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <h2>Local Debug Screenshot</h2>
+              <span class="badge b-neutral" id="dt-shot-name"></span>
+            </div>
+            <img id="dt-shot-img" class="shot-preview" alt="Local debug screenshot">
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- ADD CARD MODAL -->
+<div class="modal-bg" id="add-modal">
+  <div class="modal">
+    <h3>Add Payment Card</h3>
+    <div class="field-grid">
+      <div class="field"><label>Card Nickname</label><input type="text" id="cm-label" placeholder="Personal Visa"></div>
+      <div class="field"><label>Cardholder Name</label><input type="text" id="cm-holder" placeholder="Name on card"></div>
+    </div>
+    <div class="field"><label>Card Number</label><input class="mono" type="password" id="cm-pan" placeholder="1234 5678 9012 3456" autocomplete="off"></div>
+    <div class="field-grid">
+      <div class="field"><label>Expiry (MM/YY or MM/YYYY)</label><input class="mono" type="text" id="cm-exp" placeholder="09/29" autocomplete="off"></div>
+      <div class="field"><label>CVV</label><input class="mono" type="password" id="cm-cvv" placeholder="123" autocomplete="off"></div>
+    </div>
+    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">
+      <input type="checkbox" id="cm-default" checked style="width:auto;accent-color:var(--primary);"> Set as default checkout card
+    </label>
+    <div style="display:flex;justify-content:flex-end;gap:10px;margin-top:6px;">
+      <button class="btn" id="cm-cancel">Cancel</button>
+      <button class="btn primary" id="cm-save">Encrypt &amp; Save</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const _hashTok = location.hash.slice(1);
+if (_hashTok) {
+  try { sessionStorage.setItem('relay_admin_token', _hashTok); } catch {}
+  history.replaceState(null, '', '/');
+}
+const TOKEN = _hashTok || (() => { try { return sessionStorage.getItem('relay_admin_token') || ''; } catch { return ''; } })();
+
+const $ = id => document.getElementById(id);
+let editingId = null;
+let edRevealed = false;
+let autoSubmit = true;
+let dryRun = false;
+let allowDomains = [];
+let histEvents = [];
+let histFilter = 'all';
+let selectedEventId = null;
+let _hoInputs = [];
+let _hoButtons = [];
+let _hoSel = '';
+let _isFullscreen = false;
+
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.style.display = 'block';
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => { t.style.display = 'none'; }, 2600);
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function api(path, method = 'GET', body = null) {
+  const opts = { method, headers: { Authorization: 'Bearer ' + TOKEN, 'Content-Type': 'application/json' } };
+  if (body !== null) opts.body = JSON.stringify(body);
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ('Request failed (' + r.status + ')'));
+  return data;
+}
+
+// Navigation
+document.querySelectorAll('nav button').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    $('page-' + btn.dataset.page).classList.add('active');
+    if (btn.dataset.page === 'vault') loadOverview();
+    if (btn.dataset.page === 'live') refreshLive();
+    if (btn.dataset.page === 'guardrails') loadSettings();
+    if (btn.dataset.page === 'inspector') loadHistory();
+  };
+});
+
+// Overview & Cards
+async function loadOverview() {
+  try {
+    const d = await api('/api/overview');
+    const cards = d.cards || [];
+    $('n-cards').textContent = cards.length;
+    $('n-events').textContent = d.history_stats?.total_events || 0;
+    $('enc-label').textContent = d.vault?.encryption === 'windows_dpapi' ? 'DPAPI' : 'AES-256';
+    renderCards(cards);
+
+    const br = d.bridge || {};
+    const validOrigin = br.origin && br.origin !== 'null' && br.origin !== 'about:blank';
+    const badge = $('mcp-badge'), txt = $('mcp-badge-txt'), lockLine = $('mcp-lock-line'), lockTxt = $('mcp-lock-txt');
+    if (br.connected) {
+      $('mcp-origin-short').textContent = validOrigin ? br.origin.replace(/^https?:\/\//, '').slice(0, 18) : 'idle';
+      if (br.handover_active) {
+        badge.className = 'badge b-warn'; txt.textContent = 'HANDOVER';
+        lockLine.className = 'session-lock warn'; lockTxt.textContent = 'Waiting on you';
+        $('ho-dot').hidden = false;
+      } else if (br.payment_locked) {
+        badge.className = 'badge b-cobalt'; txt.textContent = 'LOCKED';
+        lockLine.className = 'session-lock'; lockTxt.textContent = 'Vault locked after fill';
+        $('ho-dot').hidden = true;
+      } else if (validOrigin) {
+        badge.className = 'badge b-ok'; txt.textContent = 'CONNECTED';
+        lockLine.className = 'session-lock'; lockTxt.textContent = 'Vault armed';
+        $('ho-dot').hidden = true;
+      } else {
+        badge.className = 'badge b-neutral'; txt.textContent = 'IDLE';
+        lockLine.className = 'session-lock'; lockTxt.textContent = 'No active page';
+        $('ho-dot').hidden = true;
+      }
+    } else {
+      badge.className = 'badge b-neutral'; txt.textContent = 'OFFLINE';
+      $('mcp-origin-short').textContent = 'idle';
+      lockLine.className = 'session-lock'; lockTxt.textContent = 'Start MCP client';
+      $('ho-dot').hidden = true;
+    }
+  } catch (e) {
+    if (e.message.includes('unauthorized')) {
+      $('mcp-badge').className = 'badge b-err';
+      $('mcp-badge-txt').textContent = 'AUTH';
+    }
+  }
+}
+
+function renderCards(cards) {
+  const grid = $('cards-grid');
+  if (!cards.length) {
+    grid.innerHTML = `<div class="module" style="grid-column:1/-1;text-align:center;padding:42px;">
+      <h2>No payment cards yet</h2>
+      <p class="module-sub" style="margin:6px 0 16px;">Add your first card to enable local DPAPI-encrypted checkout.</p>
+      <button class="btn primary" onclick="openAdd()">+ Add Payment Card</button>
+    </div>`;
+    return;
+  }
+  grid.innerHTML = cards.map(c => {
+    const b = (c.brand || '').toLowerCase();
+    const cls = ['mastercard', 'amex', 'rupay'].includes(b) ? b : '';
+    const brandMark = b === 'mastercard'
+      ? `<svg width="32" height="20" viewBox="0 0 32 20"><circle cx="12" cy="10" r="7" fill="#EA4335"/><circle cx="20" cy="10" r="7" fill="#F59E0B" fill-opacity="0.9"/></svg>`
+      : `<span style="font:700 15px var(--font-head);letter-spacing:0.3px;">${esc((c.brand || 'CARD').toUpperCase())}</span>`;
+    return `<article class="vault-card ${c.is_default ? 'is-default' : ''}">
+      <div class="card-face ${cls}">
+        <svg class="deco-rings" width="130" height="130" viewBox="0 0 130 130" fill="none"><circle cx="95" cy="30" r="52" stroke="currentColor" stroke-width="1.5"/><circle cx="95" cy="30" r="32" stroke="#6BD8CB" stroke-width="1.5"/></svg>
+        <div class="face-top">
+          ${c.is_default
+            ? `<span class="default-pill">DEFAULT CARD</span>`
+            : `<button class="set-def-btn" onclick="setDefault('${esc(c.id)}')">Set as Default</button>`}
+          ${brandMark}
+        </div>
+        <div class="face-mid">
+          <svg width="28" height="20" viewBox="0 0 28 20" fill="none"><rect x="0.5" y="0.5" width="27" height="19" rx="3.5" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-opacity="0.5"/><path d="M9 1V19M19 1V19M1 10H27" stroke="currentColor" stroke-opacity="0.35"/></svg>
+        </div>
+        <div>
+          <div class="face-num">•••• •••• •••• ${esc(c.last4)}</div>
+          <div class="face-bot">
+            <span>${esc(c.label)}${c.cardholder ? ' · ' + esc(c.cardholder) : ''}</span>
+            <span style="font-family:var(--font-mono);">${esc(c.expiry_masked)}</span>
+          </div>
+        </div>
+      </div>
+      <footer>
+        <button class="btn sm" onclick="openEdit('${esc(c.id)}')">Edit &amp; Reveal</button>
+        <button class="btn sm danger-outline" onclick="delCard('${esc(c.id)}')">Delete</button>
+      </footer>
+    </article>`;
+  }).join('');
+}
+
+function openAdd() {
+  ['cm-label','cm-holder','cm-pan','cm-exp','cm-cvv'].forEach(i => $(i).value = '');
+  $('cm-default').checked = true;
+  $('add-modal').classList.add('open');
+}
+$('btn-add-card').onclick = openAdd;
+$('cm-cancel').onclick = () => $('add-modal').classList.remove('open');
+$('cm-save').onclick = async () => {
+  try {
+    await api('/api/cards', 'POST', {
+      label: $('cm-label').value, cardholder: $('cm-holder').value,
+      pan: $('cm-pan').value, expiry: $('cm-exp').value, cvv: $('cm-cvv').value,
+      set_default: $('cm-default').checked,
+    });
+    $('add-modal').classList.remove('open');
+    toast('Card encrypted and saved locally.');
+    loadOverview();
+  } catch (e) { toast(e.message); }
+};
+
+async function openEdit(id) {
+  editingId = id; edRevealed = false;
+  $('ed-reveal').textContent = 'Reveal Locally';
+  $('ed-pan').value = ''; $('ed-pan').type = 'password';
+  $('ed-exp').value = '';
+  $('ed-cvv').value = ''; $('ed-cvv').type = 'password';
+  try {
+    const d = await api('/api/cards/' + id + '/reveal');
+    $('ed-title').textContent = `Edit Card · ${d.card.label} (${d.card.last4})`;
+    $('ed-label').value = d.card.label || '';
+    $('ed-holder').value = d.card.cardholder || '';
+    $('ed-default').checked = !!d.card.is_default;
+    $('editor-section').hidden = false;
+    $('editor-section').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (e) { toast(e.message); }
+}
+$('ed-reveal').onclick = async () => {
+  if (!editingId) return;
+  try {
+    if (!edRevealed) {
+      const d = await api('/api/cards/' + editingId + '/reveal');
+      $('ed-pan').value = d.card.pan; $('ed-pan').type = 'text';
+      $('ed-exp').value = d.card.expiry;
+      $('ed-cvv').value = d.card.cvv; $('ed-cvv').type = 'text';
+      $('ed-reveal').textContent = 'Hide Values';
+      edRevealed = true;
+    } else {
+      $('ed-pan').type = 'password'; $('ed-cvv').type = 'password';
+      $('ed-reveal').textContent = 'Reveal Locally';
+      edRevealed = false;
+    }
+  } catch (e) { toast(e.message); }
+};
+$('ed-close').onclick = () => { $('editor-section').hidden = true; editingId = null; };
+$('ed-save').onclick = async () => {
+  if (!editingId) return;
+  try {
+    await api('/api/cards/' + editingId + '/update', 'POST', {
+      label: $('ed-label').value, cardholder: $('ed-holder').value,
+      pan: $('ed-pan').value, expiry: $('ed-exp').value, cvv: $('ed-cvv').value,
+      set_default: $('ed-default').checked,
+    });
+    toast('Card updated.');
+    $('editor-section').hidden = true;
+    loadOverview();
+  } catch (e) { toast(e.message); }
+};
+async function setDefault(id) {
+  try { await api('/api/cards/' + id + '/default', 'POST', {}); toast('Default card updated.'); loadOverview(); }
+  catch (e) { toast(e.message); }
+}
+async function delCard(id) {
+  if (!confirm('Delete this saved card from your encrypted vault?')) return;
+  try { await api('/api/cards/' + id + '/delete', 'POST', {}); toast('Card deleted.'); $('editor-section').hidden = true; loadOverview(); }
+  catch (e) { toast(e.message); }
+}
+
+// Live Session & Full Screen
+function setFullscreen(next) {
+  _isFullscreen = next;
+  $('browser-card').classList.toggle('is-fullscreen', next);
+  $('btn-fullscreen').textContent = next ? '⤡ Exit Full Screen' : '⤢ Full Screen';
+}
+$('btn-fullscreen').onclick = () => setFullscreen(!_isFullscreen);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && _isFullscreen) setFullscreen(false); });
+
+$('ho-cookies-toggle').onclick = () => { $('cookies-panel').hidden = !$('cookies-panel').hidden; };
+$('ho-cookies-close').onclick = () => { $('cookies-panel').hidden = true; };
+
+function bindLiveClick(img) {
+  img.onclick = async ev => {
+    const r = img.getBoundingClientRect();
+    const nx = (ev.clientX - r.left) / r.width;
+    const ny = (ev.clientY - r.top) / r.height;
+    try {
+      const res = await api('/api/handover/click_at', 'POST', { nx, ny });
+      if (res.is_input && res.selector) {
+        _hoSel = res.selector;
+        $('ho-inline-lbl').textContent = `Typing into: ${res.label || res.tag}`;
+        const inp = $('ho-inline-val');
+        inp.type = res.is_secret ? 'password' : 'text';
+        inp.value = '';
+        $('ho-inline').hidden = false;
+        inp.focus();
+      } else {
+        toast(`Clicked ${res.label || res.tag || 'element'}`);
+      }
+      refreshLive(true);
+    } catch (e) { toast(e.message); }
+  };
+}
+$('ho-inline-send').onclick = async () => {
+  if (!_hoSel) return;
+  const val = $('ho-inline-val').value; $('ho-inline-val').value = '';
+  try { await api('/api/handover/fill', 'POST', { selector: _hoSel, value: val }); toast('Typed privately.'); refreshLive(true); }
+  catch (e) { toast(e.message); }
+};
+$('ho-inline-val').addEventListener('keydown', e => { if (e.key === 'Enter') $('ho-inline-send').click(); });
+$('ho-inline-close').onclick = () => { $('ho-inline').hidden = true; };
+
+async function refreshLive(quiet = false) {
+  try {
+    const st = await api('/api/handover/state');
+    const b = $('live-status-badge'), ban = $('live-banner');
+    const hasOrigin = st.origin && st.origin !== 'null' && st.origin !== 'about:blank';
+    if (!st.connected) {
+      b.className = 'badge b-neutral'; b.textContent = 'NO SESSION';
+      $('step-2').className = ''; $('step-3').className = '';
+      ban.innerHTML = `<div class="alert info">No active session.</div>`;
+      return;
+    }
+    if (st.handover_active) {
+      b.className = 'badge b-warn'; b.textContent = 'HANDOVER ACTIVE';
+      $('step-2').className = 'done'; $('step-3').className = 'now';
+      ban.innerHTML = `<div class="alert warn"><strong>Handover active:</strong> ${esc(st.handover_reason || 'Complete login/verification below.')} Click <strong>Resume Agent</strong> when done.</div>`;
+    } else if (st.payment_locked) {
+      b.className = 'badge b-cobalt'; b.textContent = 'VAULT LOCKED';
+      $('step-2').className = 'done'; $('step-3').className = '';
+      ban.innerHTML = `<div class="alert info">Payment state: <strong>${esc(st.payment_state)}</strong>. Agent reads &amp; screenshots are locked. Use this view if 3DS/OTP verification appears.</div>`;
+    } else if (hasOrigin) {
+      b.className = 'badge b-ok'; b.textContent = 'OBSCURA CONNECTED';
+      $('step-2').className = 'done'; $('step-3').className = '';
+      ban.innerHTML = `<div class="alert ok">Connected to <strong>${esc(st.origin)}</strong>. Click <strong>Take Control</strong> to pause the agent before entering passwords.</div>`;
+    } else {
+      b.className = 'badge b-neutral'; b.textContent = 'NO SESSION';
+      $('step-2').className = ''; $('step-3').className = '';
+      ban.innerHTML = `<div class="alert info">No active session.</div>`;
+      return;
+    }
+    if (st.url && document.activeElement !== $('ho-url')) $('ho-url').value = st.url;
+
+    const shot = await api('/api/handover/screenshot');
+    if (shot.png_b64) {
+      const wrap = $('ho-shot-wrap');
+      let img = wrap.querySelector('img');
+      if (!img) { wrap.innerHTML = '<img alt="Live Obscura viewport">'; img = wrap.querySelector('img'); bindLiveClick(img); }
+      img.src = 'data:image/png;base64,' + shot.png_b64;
+    }
+    if (!quiet || !document.activeElement?.closest('#ho-controls')) {
+      const ctrl = await api('/api/handover/controls');
+      _hoInputs = ctrl?.inputs || []; _hoButtons = ctrl?.buttons || [];
+      const box = $('ho-controls');
+      if (!_hoInputs.length && !_hoButtons.length) {
+        box.innerHTML = '<span class="module-sub">No interactive form controls detected on this page.</span>';
+      } else {
+        box.innerHTML =
+          _hoInputs.map((i, idx) => `<div class="ctrl-card"><label>${esc(i.label)} (${esc(i.type)})</label><div class="row"><input type="${i.is_secret ? 'password' : 'text'}" id="hc-${idx}" placeholder="Enter privately" autocomplete="off"><button class="btn sm primary" onclick="hoFill(${idx})">Fill</button></div></div>`).join('') +
+          (_hoButtons.length ? `<div class="wrap" style="margin-top:8px;">${_hoButtons.map((btn, idx) => `<button class="btn sm" onclick="hoClick(${idx})">${esc(btn.text)}</button>`).join('')}</div>` : '');
+      }
+    }
+  } catch (e) {
+    if (!quiet) toast(e.message);
+  }
+}
+async function hoFill(idx) {
+  const inp = _hoInputs[idx]; if (!inp) return;
+  const val = $('hc-' + idx).value; $('hc-' + idx).value = '';
+  try { await api('/api/handover/fill', 'POST', { selector: inp.selector, value: val }); toast('Filled privately.'); refreshLive(true); }
+  catch (e) { toast(e.message); }
+}
+async function hoClick(idx) {
+  const btn = _hoButtons[idx]; if (!btn) return;
+  try { await api('/api/handover/click', 'POST', { selector: btn.selector }); toast('Clicked.'); refreshLive(true); }
+  catch (e) { toast(e.message); }
+}
+$('ho-refresh').onclick = () => refreshLive(false);
+$('ho-back').onclick = async () => { await api('/api/handover/back', 'POST', {}); refreshLive(true); };
+$('ho-reload').onclick = async () => { await api('/api/handover/reload', 'POST', {}); refreshLive(true); };
+$('ho-up').onclick = async () => { await api('/api/handover/scroll', 'POST', { direction: 'up' }); refreshLive(true); };
+$('ho-dn').onclick = async () => { await api('/api/handover/scroll', 'POST', { direction: 'down' }); refreshLive(true); };
+$('ho-go').onclick = async () => { try { await api('/api/handover/navigate', 'POST', { url: $('ho-url').value }); refreshLive(false); } catch (e) { toast(e.message); } };
+$('ho-open-ext').onclick = async () => { try { await api('/api/open_external', 'POST', { url: $('ho-url').value }); toast('Opened in browser.'); } catch (e) { toast(e.message); } };
+document.querySelectorAll('[data-key]').forEach(b => b.onclick = async () => { await api('/api/handover/press', 'POST', { key: b.dataset.key }); refreshLive(true); });
+$('ho-import').onclick = async () => {
+  try { await api('/api/handover/import_storage', 'POST', { state: $('ho-storage').value }); $('ho-storage').value = ''; $('cookies-panel').hidden = true; toast('Cookies/session imported.'); refreshLive(false); }
+  catch (e) { toast(e.message); }
+};
+$('btn-takeover').onclick = async () => { await api('/api/handover/start_manual', 'POST', { reason: 'User initiated takeover from Companion Portal' }); toast('Agent paused.'); refreshLive(false); loadOverview(); };
+$('btn-resume').onclick = async () => { await api('/api/handover/resume', 'POST', {}); toast('Resumed agent.'); refreshLive(false); loadOverview(); };
+$('btn-cancel-ho').onclick = async () => { await api('/api/handover/cancel', 'POST', {}); toast('Page closed.'); refreshLive(false); loadOverview(); };
+$('btn-abort').onclick = async () => {
+  if (!confirm('Abort active session and close the Obscura page?')) return;
+  try { await api('/api/handover/cancel', 'POST', {}); toast('Session aborted.'); loadOverview(); } catch (e) { toast(e.message); }
+};
+
+// Guardrails
+function syncModeUI() {
+  $('mode-auto').classList.toggle('selected', !dryRun);
+  $('mode-dry').classList.toggle('selected', dryRun);
+}
+$('mode-auto').onclick = () => { dryRun = false; autoSubmit = true; syncModeUI(); };
+$('mode-dry').onclick = () => { dryRun = true; autoSubmit = false; syncModeUI(); };
+
+function renderDomains() {
+  $('allow-mode-badge').textContent = allowDomains.length ? 'STRICT ALLOWLIST' : 'ANY HTTPS';
+  $('domain-chips').innerHTML = allowDomains.length
+    ? allowDomains.map((d, i) => `<span class="domain-chip">${esc(d)}<button onclick="removeDomain(${i})" title="Remove">×</button></span>`).join('')
+    : '<span class="module-sub">No domain restrictions set — any HTTPS merchant is allowed.</span>';
+}
+function removeDomain(i) { allowDomains.splice(i, 1); renderDomains(); }
+$('domain-add').onclick = () => {
+  const v = $('domain-input').value.trim().replace(/\/+$/, '');
+  if (!v) return;
+  if (!allowDomains.includes(v)) allowDomains.push(v);
+  $('domain-input').value = '';
+  renderDomains();
+};
+$('domain-input').addEventListener('keydown', e => { if (e.key === 'Enter') $('domain-add').click(); });
+
+document.querySelectorAll('[data-limit]').forEach(b => b.onclick = () => {
+  $('s-max-amount').value = b.dataset.limit;
+  $('limit-readout').textContent = Number(b.dataset.limit) > 0 ? b.dataset.limit : 'No cap';
+});
+$('s-max-amount').oninput = () => {
+  const v = Number($('s-max-amount').value || 0);
+  $('limit-readout').textContent = v > 0 ? String(v) : 'No cap';
+};
+$('s-wait').oninput = () => { $('wait-readout').textContent = $('s-wait').value + 's'; };
+
+async function loadSettings() {
+  try {
+    const s = (await api('/api/settings')).settings || {};
+    autoSubmit = !!s.auto_submit;
+    dryRun = !!s.dry_run;
+    syncModeUI();
+    $('s-shots').checked = s.save_debug_screenshots !== false;
+    $('s-localhost').checked = s.allow_localhost !== false;
+    $('s-max-amount').value = s.max_amount || 0;
+    $('limit-readout').textContent = s.max_amount > 0 ? String(s.max_amount) : 'No cap';
+    $('s-wait').value = s.confirm_wait_seconds ?? 12;
+    $('wait-readout').textContent = (s.confirm_wait_seconds ?? 12) + 's';
+    $('s-max-events').value = s.max_history_events || 300;
+    allowDomains = [...(s.allowed_origins || [])];
+    renderDomains();
+  } catch (e) { toast(e.message); }
+}
+$('btn-save-settings').onclick = async () => {
+  try {
+    await api('/api/settings', 'POST', {
+      auto_submit: !dryRun,
+      dry_run: dryRun,
+      save_debug_screenshots: $('s-shots').checked,
+      allow_localhost: $('s-localhost').checked,
+      max_amount: Number($('s-max-amount').value || 0),
+      confirm_wait_seconds: Number($('s-wait').value || 12),
+      max_history_events: Number($('s-max-events').value || 300),
+      allowed_origins: allowDomains,
+    });
+    toast('Guardrails saved.');
+    loadOverview();
+  } catch (e) { toast(e.message); }
+};
+
+// MCP Inspector
+async function loadHistory() {
+  try {
+    const d = await api('/api/history');
+    histEvents = d.events || [];
+    const st = d.stats || {};
+    $('insp-stats').textContent = `${st.total_events || 0} events · ${st.screenshot_count || 0} shots · ${st.disk_mb || 0} MB`;
+    $('n-events').textContent = st.total_events || 0;
+    renderStream();
+  } catch (e) { toast(e.message); }
+}
+function renderStream() {
+  const q = ($('hist-search').value || '').toLowerCase();
+  const rows = histEvents.filter(e => {
+    if (histFilter !== 'all' && e.status !== histFilter) return false;
+    if (q && !(e.tool + ' ' + (e.origin || '') + ' ' + JSON.stringify(e.args || {}) + ' ' + JSON.stringify(e.response || {})).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const list = $('stream-list');
+  if (!rows.length) {
+    list.innerHTML = '<div style="padding:28px;text-align:center;color:var(--muted);font-size:13px;">No matching events.</div>';
+    return;
+  }
+  if (!selectedEventId || !rows.some(r => r.id === selectedEventId)) selectedEventId = rows[0].id;
+  list.innerHTML = rows.map(e => {
+    const ts = (e.ts || '').split('T')[1]?.replace('Z', '') || '';
+    return `<button class="stream-row ${e.id === selectedEventId ? 'selected' : ''}" onclick="pickEvent('${esc(e.id)}')">
+      <div style="min-width:0;">
+        <span class="stream-tool">${esc(e.tool)}</span>
+        <span class="stream-meta">${esc((e.origin || 'local').replace(/^https?:\/\//, ''))} · ${esc(e.duration_ms)}ms · ${esc(ts)}</span>
+      </div>
+      <span class="badge b-${esc((e.status || 'ok').replace(/[^a-z_]/g, ''))}">${esc(e.status)}</span>
+    </button>`;
+  }).join('');
+  showSelectedEvent();
+}
+function pickEvent(id) { selectedEventId = id; renderStream(); }
+function showSelectedEvent() {
+  const e = histEvents.find(x => x.id === selectedEventId);
+  if (!e) return;
+  $('dt-title').textContent = `${e.tool} (${e.status})`;
+  $('dt-meta').textContent = `${e.ts} · ${e.origin || 'local'} · ${e.duration_ms} ms`;
+  $('dt-args').textContent = JSON.stringify(e.args || {}, null, 2);
+  $('dt-resp').textContent = typeof e.response === 'string' ? e.response : JSON.stringify(e.response || {}, null, 2);
+  if (e.screenshot) {
+    $('dt-shot-panel').hidden = false;
+    $('dt-shot-name').textContent = e.screenshot;
+    $('dt-shot-img').src = `/api/screenshot/${encodeURIComponent(e.screenshot)}?t=${encodeURIComponent(TOKEN)}`;
+  } else {
+    $('dt-shot-panel').hidden = true;
+  }
+}
+$('hist-search').oninput = renderStream;
+$('hist-refresh').onclick = loadHistory;
+$('hist-clear').onclick = async () => {
+  if (!confirm('Clear all MCP history logs and saved debug screenshots?')) return;
+  await api('/api/history/clear', 'POST', {});
+  selectedEventId = null;
+  toast('History cleared.');
+  loadHistory();
+};
+document.querySelectorAll('.filter-pill').forEach(p => p.onclick = () => {
+  document.querySelectorAll('.filter-pill').forEach(x => x.classList.remove('active'));
+  p.classList.add('active');
+  histFilter = p.dataset.filter;
+  renderStream();
+});
+
+// Boot & live poll
+loadOverview();
+loadSettings();
+setInterval(() => {
+  loadOverview();
+  if ($('page-inspector').classList.contains('active') && $('hist-auto').checked) loadHistory();
+  if ($('page-live').classList.contains('active') && $('ho-auto').checked) refreshLive(true);
+}, 2400);
+</script>
+</body>
+</html>

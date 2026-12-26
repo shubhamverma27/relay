@@ -1,0 +1,73 @@
+<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Relay · Customer wallet</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:920px;padding:5vw 20px;background:#f2f4ef;color:#162f2b;font:16px/1.5 system-ui}header,article{display:flex;align-items:center;justify-content:space-between}header{border-bottom:1px solid #ccd6cc;padding-bottom:16px;font-weight:800;font-size:24px}small,b{font: bold 12px monospace;letter-spacing:1px;text-transform:uppercase}small{background:#e3ebbc;border-radius:16px;padding:7px 12px}main{display:grid;grid-template-columns:1fr 1.2fr;gap:20px}section{background:white;padding:24px;border-radius:20px}h1{letter-spacing:-1.8px;font-size:clamp(30px,5vw,46px);margin-bottom:0}p{color:#54675f;margin:6px 0 24px}input,button,select{font:inherit;color:inherit;width:100%;padding:12px;border:1px solid #cdd6d1;border-radius:9px;background:white;margin:4px 0 14px}button{background:#144a41;color:white;cursor:pointer;font-weight:600}button:disabled{opacity:.4;cursor:default}label{font-size:14px}article{background:#153e38;color:white;padding:20px;border-radius:13px;margin:18px 0}strong{font-size:24px;color:#dcf68c}#cancel{background:white;color:#15463d}output{display:block;margin:15px 0;color:#933913}@media(max-width:700px){main{grid-template-columns:1fr}}
+#screens{margin:18px 0} #shots{display:flex;gap:8px;flex-wrap:wrap} #shots button{width:auto;padding:9px 18px} #shots button.active{background:#d5ee93;color:#162f2b} #frame{width:100%;border:1px solid #ccd6cc;border-radius:12px} #frame:not([src]){display:none}
+</style>
+<header>↗ Relay <small>Sandbox only</small></header>
+<h1>Customer wallet</h1><p>This rehearsal uses a local copy. The store receives no payment. Keep this window private.</p>
+<main><section><b>01 / Enrol once</b><h2>Save a test card</h2>
+<label>Test card<select id="pan"><option>4242424242424242</option><option>5555555555554444</option></select></label>
+<label>Expiry<input readonly value="12/34"></label>
+<label>New demo passphrase<input type="password" id="newpass" autocomplete="off" placeholder="At least 12 characters"></label>
+<button id="save">Encrypt and save</button><p>Skip this step if you already have a vault. Existing cards cannot be overwritten here.</p><output id="notice"></output></section>
+<section><b>02 / Review request</b><h2 id="state">Connecting…</h2>
+<article><span id="item">Waiting for agent</span><strong id="price"></strong></article>
+<p id="info"></p>
+<label>Vault passphrase<input type="password" autocomplete="off" id="pass"></label>
+<label>Test CVV · use 123<input type="password" autocomplete="off" maxlength="3" id="cvv"></label>
+<button id="approve" disabled>Approve rehearsal</button><button id="cancel" disabled>Cancel request</button><output id="message"></output></section></main>
+<section id="screens"><b>03 / Private Obscura captures</b><h2 id="caption">Waiting for checkout</h2><div id="shots"></div><img id="frame" alt="Test checkout in Obscura"><p id="captureNote">Screenshots stay in this wallet session. Use test data only.</p></section>
+<script>
+const $=id=>document.getElementById(id), key=location.hash.slice(1);
+history.replaceState(null,'','/');
+let ticket='';
+const captures=new Map();
+function selectFrame(name){
+ $('frame').src=captures.get(name);
+ $('caption').textContent=name;
+ for(const b of $('shots').children)b.classList.toggle('active',b.textContent===name)
+}
+async function frames(s){
+ for(const stage of s.frames||[]){
+  if(captures.has(stage))continue;
+  captures.set(stage,null);
+  try{
+   const result=await call('frame',{stage});
+   captures.set(stage,'data:image/png;base64,'+result.png);
+   const btn=document.createElement('button');btn.textContent=stage;
+   btn.onclick=()=>selectFrame(stage);$('shots').appendChild(btn);selectFrame(stage);
+  }catch{captures.delete(stage)}
+ }
+ if(s.capture_failed)$('captureNote').textContent='A capture failed. Check browser_screenshot support in your Obscura release.'
+}
+async function call(action,data={}){
+ const r=await fetch('/'+action,{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify(data)});
+ if(!r.ok) throw Error('Check your wallet link, test credentials and request status.');
+ return r.json()
+}
+async function refresh(){
+ try{
+ const s=await call('status');
+ if(ticket!==s.id){$('pass').value=$('cvv').value='';ticket=s.id}
+ $('state').textContent=({idle:'Waiting for agent',pending:'Approval needed',ready:'Ready for agent',simulated_paid:'Test payment accepted',test_paid:'Simulated approval',payment_error:'Test site returned an error',declined:'Payment declined',challenge_required:'Simulated challenge detected',uncertain:'Unknown outcome · do not retry',confirmed_paid:'Paid · verified by you',confirmed_not_paid:'Unpaid · verified by you'})[s.state]||s.state;
+ $('item').textContent=s.id?s.scenario+' · '+s.merchant+' · '+s.item:'No order yet';
+ $('price').textContent=s.id?'₹'+s.amount_inr:'';
+ $('info').textContent=s.seconds?s.seconds+'s remaining · '+s.id.slice(0,8):'Isolated simulation only.';
+ $('approve').disabled=s.state!=='pending';$('cancel').disabled=!['pending','ready'].includes(s.state)
+ await frames(s);
+ }catch{$('state').textContent='Reopen the private wallet link';$('approve').disabled=$('cancel').disabled=true}
+}
+$('save').onclick=async()=>{
+ const password=$('newpass').value;$('newpass').value='';
+ try{await call('save',{pan:$('pan').value,expiry:'12/34',password});$('notice').textContent='Test card saved.'}
+ catch{$('notice').textContent='Save failed. Check passphrase length or whether a vault already exists.'}
+};
+for(const a of ['approve','cancel']) $(a).onclick=async()=>{
+ const d={id:ticket};if(a==='approve')Object.assign(d,{password:$('pass').value,cvv:$('cvv').value});
+ $('pass').value=$('cvv').value=$('message').textContent='';
+ try{await call(a,d)}catch(e){$('message').textContent=e.message}
+ await refresh()
+};
+refresh();setInterval(refresh,1500)
+</script>
