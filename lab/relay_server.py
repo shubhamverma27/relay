@@ -662,6 +662,10 @@ class RelayRuntime:
             )
 
         self.proxy = DetokenizingProxy(self.tokens, port=port, on_event=_on_proxy_event)
+        try:
+            ensure_local_ca(self.vault.dir)
+        except Exception:
+            pass
         return self.proxy.start()
 
     def sync_proxy_to_settings(self) -> Optional[str]:

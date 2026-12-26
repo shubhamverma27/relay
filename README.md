@@ -140,6 +140,19 @@ Add Relay as a local stdio MCP server (see `Desktop prompt.example.txt` for a Ch
 | `issue_one_time_card` | **Flow B:** Mint a single-use token card bound to one merchant origin for an agent's own browser |
 | `list_one_time_cards` / `revoke_one_time_card` | Inspect masked token card statuses or revoke active tokens |
 
+### Flow B (One-Time Token Proxy) — HTTP vs. HTTPS
+
+- **Plain HTTP (`localhost` / `127.0.0.1`):** Works out of the box. Pass `--proxy-bypass-list="<-loopback>"` so Chrome routes loopback traffic through `127.0.0.1:8888`.
+- **HTTPS merchants (e.g. live stores):** Requires a **dedicated browser session with scoped certificate trust** for Relay's local CA (`~/.relay/proxy_ca.pem`), generated via **Admin Portal → Guardrails → Generate Local CA** (or automatically when `issue_one_time_card` is called for an `https://` origin). Do **not** install the CA or proxy system-wide — launch an isolated browser profile instead:
+
+```powershell
+# Windows (same flags work on macOS/Linux with your Chrome/Chromium binary path)
+chrome --user-data-dir="$env:TEMP\relay-agent-chrome" `
+  --proxy-server="http://127.0.0.1:8888" `
+  --proxy-bypass-list="<-loopback>" `
+  --ignore-certificate-errors-spki-list=<SPKI_HASH>
+```
+
 ---
 
 ## Running Tests
