@@ -222,6 +222,7 @@ def _default_settings() -> dict:
         "confirm_wait_seconds": 12.0,
         "checkout_flow": "obscura_inject",  # obscura_inject | token_proxy | both
         "proxy_port": 8888,
+        "token_preserve_bin": True,
     }
 
 
@@ -262,6 +263,7 @@ class VaultStore:
             "confirm_wait_seconds",
             "checkout_flow",
             "proxy_port",
+            "token_preserve_bin",
         ):
             if k in updates:
                 settings[k] = updates[k]
@@ -543,6 +545,7 @@ class VaultStore:
             "save_debug_screenshots": bool(settings.get("save_debug_screenshots", True)),
             "checkout_flow": settings.get("checkout_flow", "obscura_inject"),
             "proxy_port": int(settings.get("proxy_port", 8888)),
+            "token_preserve_bin": bool(settings.get("token_preserve_bin", True)),
             **({"vault_error": vault_error} if vault_error else {}),
         }
 

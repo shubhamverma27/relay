@@ -57,9 +57,19 @@ def _luhn_check_digit(partial: str) -> str:
     return str((10 - (total % 10)) % 10)
 
 
-def generate_token_pan(exclude_pan: str = "") -> str:
+def generate_token_pan(exclude_pan: str = "", bin_prefix: str = "", target_len: int = 16) -> str:
+    """Generate a Luhn-valid synthetic PAN.
+
+    When `bin_prefix` is supplied (typically the public 6-digit IIN/BIN of the
+    vault card), the synthetic token preserves that issuer/country/network prefix
+    so merchants with client-side BIN/country checks (e.g. RuPay, domestic Visa/MC,
+    Amex 15-digit) accept the token while keeping the remaining digits random.
+    """
+    prefix = re.sub(r"\D", "", bin_prefix or "")[:8] or "4111"
+    length = max(12, min(int(target_len or 16), 19))
+    rand_len = max(1, length - len(prefix) - 1)
     while True:
-        body = "4111" + "".join(str(secrets.randbelow(10)) for _ in range(11))
+        body = prefix + "".join(str(secrets.randbelow(10)) for _ in range(rand_len))
         pan = body + _luhn_check_digit(body)
         if pan != exclude_pan and luhn_ok(pan):
             return pan
@@ -204,7 +214,13 @@ class TokenStore:
             eff_cap = guard_cap
 
         ttl = max(30, min(int(ttl_seconds), 1800))
-        tok_pan = generate_token_pan(exclude_pan=real_card.pan)
+        preserve_bin = bool(settings.get("token_preserve_bin", True))
+        bin_prefix = real_card.pan[:6] if preserve_bin else ""
+        tok_pan = generate_token_pan(
+            exclude_pan=real_card.pan,
+            bin_prefix=bin_prefix,
+            target_len=len(real_card.pan) if preserve_bin else 16,
+        )
         exp_m, exp_y = generate_token_expiry()
         cvv_len = 4 if real_card.brand == "Amex" else 3
         tok_cvv = generate_token_cvv(cvv_len)
@@ -345,6 +361,17 @@ class TokenStore:
                         None,
                     )
 
+                # Pre-submit BIN/card-verify calls often send only the card number without CVV.
+                # Leave them unswapped (same BIN + Luhn already passes!) and DO NOT burn the token
+                # until the real payment POST carrying the token CVV arrives.
+                tok_cvv = re.escape(t["token_cvv"])
+                cvv_re = re.compile(
+                    rf'((?:cvv2?|cvc2?|csc|security[_-]?code)["\']?\s*[:=]\s*["\']?){tok_cvv}(?=["\',&\s}}]|$)',
+                    flags=re.IGNORECASE,
+                )
+                if not cvv_re.search(text):
+                    return body, None, None
+
                 real = self._load_real_card(t["card_id"])
                 if not real:
                     return body, None, None
@@ -376,14 +403,8 @@ class TokenStore:
                     flags=re.IGNORECASE,
                 )
 
-                # Replace token CVV only in CVV/CSC labeled positions OR exact token match alongside PAN.
-                tok_cvv = re.escape(t["token_cvv"])
-                new_text = re.sub(
-                    rf'((?:cvv2?|cvc2?|csc|security[_-]?code)["\']?\s*[:=]\s*["\']?){tok_cvv}(?=["\',&\s}}]|$)',
-                    rf"\g<1>{real.cvv}",
-                    new_text,
-                    flags=re.IGNORECASE,
-                )
+                # Replace token CVV in CVV/CSC labeled positions.
+                new_text = cvv_re.sub(rf"\g<1>{real.cvv}", new_text)
 
                 # Burn token immediately (single-use!).
                 t["status"] = "used"

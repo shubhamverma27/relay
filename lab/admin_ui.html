@@ -746,6 +746,10 @@
               <div><strong>Allow localhost / 127.0.0.1</strong><span>Permit local mock merchant servers for safe development and testing.</span></div>
               <input type="checkbox" class="switch" id="s-localhost">
             </label>
+            <label class="toggle-row">
+              <div><strong>Preserve public 6-digit BIN (Flow B)</strong><span>Keep only the issuer/country/network prefix on one-time token cards so merchant BIN checks accept them.</span></div>
+              <input type="checkbox" class="switch" id="s-preserve-bin">
+            </label>
             <div class="field-grid" style="margin-top:6px;">
               <div class="field">
                 <label>Max history events to retain</label>
@@ -1353,6 +1357,7 @@ async function loadSettings() {
     $('wait-readout').textContent = (s.confirm_wait_seconds ?? 12) + 's';
     $('s-max-events').value = s.max_history_events || 300;
     $('s-proxy-port').value = s.proxy_port || 8888;
+    $('s-preserve-bin').checked = s.token_preserve_bin !== false;
     allowDomains = [...(s.allowed_origins || [])];
     renderDomains();
     loadTokens();
@@ -1367,6 +1372,7 @@ $('btn-save-settings').onclick = async () => {
       proxy_port: Number($('s-proxy-port').value || 8888),
       save_debug_screenshots: $('s-shots').checked,
       allow_localhost: $('s-localhost').checked,
+      token_preserve_bin: $('s-preserve-bin').checked,
       max_amount: Number($('s-max-amount').value || 0),
       confirm_wait_seconds: Number($('s-wait').value || 12),
       max_history_events: Number($('s-max-events').value || 300),

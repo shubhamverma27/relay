@@ -197,6 +197,49 @@ class TokenProxyTests(unittest.TestCase):
         self.assertFalse(_origin_matches("https://www.merchant.com", "http://payments.merchant.com"))
         self.assertFalse(_origin_matches("http://127.0.0.1:8001", "http://127.0.0.1:8002"))
 
+    def test_preserve_bin_and_verify_without_cvv_does_not_burn(self):
+        # Default token_preserve_bin=True preserves the public 6-digit BIN while randomizing the rest.
+        tok = self.tokens.mint(self.good_origin)
+        self.assertTrue(tok["card_number"].startswith(REAL_PAN[:6]))
+        self.assertEqual(len(tok["card_number"]), len(REAL_PAN))
+        self.assertNotEqual(tok["card_number"], REAL_PAN)
+        self.assertTrue(luhn_ok(tok["card_number"]))
+
+        # Pre-submit BIN/card verify call containing ONLY card_number (no CVV) MUST NOT swap or burn!
+        verify_payload = json.dumps({"card_number": tok["card_number"]}).encode("utf-8")
+        req_v = urllib.request.Request(
+            f"{self.good_origin}/instrument/verify",
+            data=verify_payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.opener.open(req_v, timeout=10):
+            pass
+        self.assertEqual(json.loads(self.good_m.received[-1]["body"])["card_number"], tok["card_number"])
+        self.assertEqual(self.tokens.list_public()[0]["status"], "active")
+
+        # Subsequent real payment POST with CVV swaps cleanly and burns the token!
+        pay_payload = json.dumps({
+            "card_number": tok["card_number"],
+            "expiry": tok["expiry"],
+            "cvv": tok["cvv"],
+        }).encode("utf-8")
+        req_p = urllib.request.Request(
+            f"{self.good_origin}/pay",
+            data=pay_payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.opener.open(req_p, timeout=10):
+            pass
+        self.assertEqual(json.loads(self.good_m.received[-1]["body"])["card_number"], REAL_PAN)
+        self.assertEqual(self.tokens.list_public()[0]["status"], "used")
+
+        # Opting out restores generic synthetic 4111 prefix.
+        self.vault.save_settings({"token_preserve_bin": False})
+        tok_no_bin = self.tokens.mint(self.good_origin)
+        self.assertTrue(tok_no_bin["card_number"].startswith("4111"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
