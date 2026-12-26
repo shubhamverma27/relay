@@ -15,7 +15,14 @@ from pathlib import Path
 LAB = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB))
 
-from token_proxy import DetokenizingProxy, TokenStore, ensure_local_ca
+from token_proxy import (
+    DetokenizingProxy,
+    TokenStore,
+    _mint_leaf_ssl_context,
+    build_proxied_browser_args,
+    ensure_local_ca,
+    find_chromium_browser,
+)
 from vault_store import VaultStore, luhn_ok
 
 REAL_PAN = "4242424242424242"
@@ -158,7 +165,23 @@ class TokenProxyTests(unittest.TestCase):
         ca = ensure_local_ca(self.vault.dir)
         self.assertTrue(Path(ca["cert_path"]).is_file())
         self.assertTrue(Path(ca["key_path"]).is_file())
+        self.assertTrue(Path(ca["leaf_key_path"]).is_file())
         self.assertTrue(len(ca["spki_sha256_b64"]) >= 40)
+        # Ensure leaf context builds cleanly for any hostname.
+        ctx = _mint_leaf_ssl_context(self.vault.dir, "www.flipkart.com")
+        self.assertIsNotNone(ctx)
+        # Verify Chrome args builder includes all required scoped flags.
+        args = build_proxied_browser_args(
+            find_chromium_browser() or "chrome",
+            str(self.vault.dir / "profile"),
+            "http://127.0.0.1:8888",
+            ca["spki_sha256_b64"],
+            "https://www.flipkart.com",
+        )
+        self.assertIn("--proxy-server=http://127.0.0.1:8888", args)
+        self.assertIn("--proxy-bypass-list=<-loopback>", args)
+        self.assertIn(f"--ignore-certificate-errors-spki-list={ca['spki_sha256_b64']}", args)
+        self.assertEqual(args[-1], "https://www.flipkart.com")
 
 
 if __name__ == "__main__":

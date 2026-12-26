@@ -23,7 +23,7 @@ LAB_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(LAB_DIR))
 
 from history_store import HistoryStore
-from token_proxy import DetokenizingProxy, TokenStore, ensure_local_ca
+from token_proxy import DetokenizingProxy, ProxiedBrowserSession, TokenStore, ensure_local_ca
 from vault_store import VaultStore
 
 UI_PATH = LAB_DIR / "admin_ui.html"
@@ -35,6 +35,7 @@ class PortalContext:
         self.vault = VaultStore(vault_dir)
         self.history = HistoryStore(self.vault.dir)
         self.tokens = TokenStore(self.vault)
+        self.proxied_browser = ProxiedBrowserSession(self.vault.dir)
         self.bridge_path = self.vault.dir / "bridge.json"
         self.token_path = self.vault.dir / "admin_token"
         self.token = token or self._load_or_create_token()
@@ -62,7 +63,19 @@ class PortalContext:
             ensure_local_ca(self.vault.dir)
         except Exception:
             pass
-        self.proxy = DetokenizingProxy(self.tokens, port=port)
+
+        def _on_proxy_event(ev: dict) -> None:
+            self.history.record(
+                tool="proxy_detokenize",
+                args={"token_id": ev.get("token_id"), "origin": ev.get("origin") or ev.get("attempted_origin")},
+                response=ev,
+                status="paid" if ev.get("status") == "detokenized" else "blocked",
+                duration_ms=0,
+                origin=ev.get("origin") or ev.get("attempted_origin") or "",
+                max_events=int(self.vault.load_settings().get("max_history_events", 300)),
+            )
+
+        self.proxy = DetokenizingProxy(self.tokens, port=port, on_event=_on_proxy_event)
         return self.proxy.start()
 
     def _load_or_create_token(self) -> str:
@@ -238,6 +251,7 @@ def make_handler(ctx: PortalContext):
                     "ca": ca_info,
                     "checkout_flow": ctx.vault.load_settings().get("checkout_flow", "obscura_inject"),
                     "proxy_port": ctx.vault.load_settings().get("proxy_port", 8888),
+                    "proxied_browser": ctx.proxied_browser.status(),
                 })
             if path == "/api/history":
                 return self._send({
@@ -300,6 +314,12 @@ def make_handler(ctx: PortalContext):
                     return self._send({"revoked": ok, "tokens": ctx.tokens.list_public()})
                 if path == "/api/tokens/init_ca":
                     return self._send({"ca": ensure_local_ca(ctx.vault.dir)})
+                if path == "/api/tokens/launch_browser":
+                    proxy_url = ctx.sync_proxy() or f"http://127.0.0.1:{ctx.vault.load_settings().get('proxy_port', 8888)}"
+                    url = str(body.get("url") or "https://www.flipkart.com")
+                    return self._send(ctx.proxied_browser.launch(url=url, proxy_url=proxy_url))
+                if path == "/api/tokens/close_browser":
+                    return self._send(ctx.proxied_browser.close())
                 if path == "/api/history/clear":
                     ctx.history.clear()
                     return self._send({"ok": True, "stats": ctx.history.stats()})

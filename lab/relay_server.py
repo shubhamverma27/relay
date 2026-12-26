@@ -30,7 +30,7 @@ from mcp.types import ImageContent, TextContent, ToolAnnotations
 
 from history_store import HistoryStore
 from redact import looks_like_card_number, scrub_obj, scrub_text
-from token_proxy import DetokenizingProxy, TokenStore, ensure_local_ca
+from token_proxy import DetokenizingProxy, ProxiedBrowserSession, TokenStore, ensure_local_ca
 from upstream import connect
 from vault_store import CardRecord, VaultStore
 
@@ -322,18 +322,17 @@ _CLICK_SEL_JS = """(sel) => {
 def _flow_guidance(flow: str, proxy_url: Optional[str]) -> str:
     if flow == "token_proxy":
         return (
-            f"ACTIVE FLOW: token_proxy (external local browser + proxy {proxy_url or 'http://127.0.0.1:8888'}). "
-            "Do NOT use browser_navigate/payment_pay() for checkout here — payment_pay() is disabled in token_proxy mode. "
-            "Use your OWN browser running on the SAME local machine routed through proxy_url, call "
-            "issue_one_time_card(merchant_origin=...), and enter the synthetic card in that proxied browser. "
-            "If your browser runs in a remote cloud sandbox that cannot reach 127.0.0.1, stop immediately and ask "
-            "the user to switch Checkout Flow Mode to 'Obscura Inject' (or 'Both Flows') in Relay Portal → Guardrails."
+            f"ACTIVE FLOW: token_proxy (isolated local Chrome + proxy {proxy_url or 'http://127.0.0.1:8888'}). "
+            "Do NOT use payment_pay() — it is disabled in token_proxy mode. "
+            "Call launch_proxied_browser(url=...) to auto-open an isolated local Chrome/Chromium window "
+            "already configured with Relay's proxy and scoped HTTPS trust, then call "
+            "issue_one_time_card(merchant_origin=...) for checkout, and close_proxied_browser() when finished."
         )
     if flow == "both":
         return (
-            f"ACTIVE FLOW: both. For remote/cloud agents (like ChatGPT Desktop), use Relay's built-in Obscura tools "
-            f"(browser_navigate -> checkout_inspect -> payment_pay). If your own browser runs locally and can reach "
-            f"{proxy_url or 'http://127.0.0.1:8888'}, you may alternatively call issue_one_time_card(merchant_origin=...)."
+            f"ACTIVE FLOW: both. For Obscura checkout, use browser_navigate -> checkout_inspect -> payment_pay(). "
+            f"For Flow B (separate local Chrome routed via {proxy_url or 'http://127.0.0.1:8888'}), call "
+            "launch_proxied_browser(url=...) and issue_one_time_card(merchant_origin=...)."
         )
     return (
         "ACTIVE FLOW: obscura_inject (recommended). Use Relay's built-in Obscura tools "
@@ -380,6 +379,7 @@ class RelayRuntime:
         self.vault = vault or VaultStore()
         self.history = HistoryStore(self.vault.dir)
         self.tokens = TokenStore(self.vault)
+        self.proxied_browser = ProxiedBrowserSession(self.vault.dir)
         self.proxy: Optional[DetokenizingProxy] = None
         self.bridge_path = self.vault.dir / "bridge.json"
         self.browser = None
@@ -680,6 +680,7 @@ class RelayRuntime:
         return None
 
     def stop_proxy(self) -> None:
+        self.proxied_browser.close()
         if self.proxy:
             self.proxy.stop()
             self.proxy = None
@@ -1763,6 +1764,42 @@ async def revoke_one_time_card(token_id: str) -> dict:
     ok = runtime.tokens.revoke(token_id)
     runtime.log_event("revoke_one_time_card", {"token_id": token_id}, {"revoked": ok}, "ok", time.monotonic())
     return {"token_id": token_id, "revoked": ok}
+
+
+@app.tool()
+async def launch_proxied_browser(url: str) -> dict:
+    """Flow B: Auto-launch an isolated local Chrome/Edge/Brave/Chromium window routed through Relay's proxy.
+
+    Creates a temporary browser profile with --proxy-server, --proxy-bypass-list=<-loopback>,
+    and scoped --ignore-certificate-errors-spki-list so your normal browser and OS settings
+    are never modified. Automatically cleans up on close_proxied_browser() or MCP shutdown.
+    """
+    t0 = time.monotonic()
+    settings = runtime.vault.load_settings()
+    if settings.get("checkout_flow", "obscura_inject") not in ("token_proxy", "both"):
+        err = {
+            "error": "token_proxy_disabled",
+            "message": "Switch Checkout Flow Mode to 'One-Time Token Proxy' or 'Both Flows' in Relay Portal → Guardrails.",
+        }
+        runtime.log_event("launch_proxied_browser", {"url": url}, err, "blocked", t0)
+        return err
+    try:
+        proxy_url = runtime.ensure_proxy_running()
+        res = runtime.proxied_browser.launch(url=url, proxy_url=proxy_url)
+        runtime.log_event("launch_proxied_browser", {"url": url}, res, "ok", t0)
+        return res
+    except Exception as exc:
+        err = {"error": "launch_failed", "message": str(exc)}
+        runtime.log_event("launch_proxied_browser", {"url": url}, err, "error", t0)
+        return err
+
+
+@app.tool()
+async def close_proxied_browser() -> dict:
+    """Close the ephemeral Flow B proxied browser window and delete its temporary profile."""
+    res = runtime.proxied_browser.close()
+    runtime.log_event("close_proxied_browser", {}, res, "ok", time.monotonic())
+    return res
 
 
 if __name__ == "__main__":

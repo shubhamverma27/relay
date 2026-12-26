@@ -27,8 +27,11 @@ import os
 import re
 import secrets
 import select
+import shutil
 import socket
 import ssl
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -674,3 +677,151 @@ class DetokenizingProxy:
                 pass
             self.server = None
             self.port = 0
+
+
+def find_chromium_browser() -> Optional[str]:
+    """Auto-detect Chrome, Edge, Brave, or Chromium on Windows, macOS, or Linux."""
+    env_bin = os.getenv("RELAY_CHROME_BIN")
+    if env_bin and Path(env_bin).is_file():
+        return env_bin
+
+    candidates: list[str] = []
+    if sys.platform == "win32":
+        for root in (
+            os.getenv("PROGRAMFILES", r"C:\Program Files"),
+            os.getenv("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+            os.getenv("LOCALAPPDATA", ""),
+        ):
+            if not root:
+                continue
+            candidates.extend([
+                str(Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe"),
+                str(Path(root) / "Microsoft" / "Edge" / "Application" / "msedge.exe"),
+                str(Path(root) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe"),
+                str(Path(root) / "Chromium" / "Application" / "chrome.exe"),
+            ])
+    elif sys.platform == "darwin":
+        candidates.extend([
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ])
+    else:
+        for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "brave-browser", "microsoft-edge"):
+            found = shutil.which(name)
+            if found:
+                candidates.append(found)
+
+    for path in candidates:
+        if path and Path(path).is_file():
+            return path
+    return None
+
+
+def build_proxied_browser_args(browser_bin: str, user_data_dir: str, proxy_url: str, spki_b64: str, url: str) -> list[str]:
+    args = [
+        browser_bin,
+        f"--user-data-dir={user_data_dir}",
+        f"--proxy-server={proxy_url}",
+        "--proxy-bypass-list=<-loopback>",
+        f"--ignore-certificate-errors-spki-list={spki_b64}",
+        "--no-first-run",
+        "--no-default-browser-check",
+    ]
+    if url:
+        args.append(url)
+    return args
+
+
+class ProxiedBrowserSession:
+    """Manages an ephemeral, isolated Chrome/Chromium window routed strictly through Relay's proxy."""
+
+    def __init__(self, vault_dir: Path):
+        self.vault_dir = vault_dir
+        self.proc: Optional[subprocess.Popen] = None
+        self.profile_dir: Optional[str] = None
+        self.browser_bin: Optional[str] = None
+        self.last_url: str = ""
+        self._lock = threading.Lock()
+
+    def is_running(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def launch(self, url: str, proxy_url: str) -> dict:
+        clean_url = (url or "about:blank").strip()
+        if clean_url != "about:blank":
+            p = urllib.parse.urlsplit(clean_url)
+            if p.scheme not in ("http", "https") or not p.hostname:
+                raise ValueError("URL must start with https:// or http://localhost.")
+        browser_bin = find_chromium_browser()
+        if not browser_bin:
+            raise RuntimeError(
+                "No Chrome/Edge/Brave/Chromium browser found. Set RELAY_CHROME_BIN to your browser executable."
+            )
+        ca = ensure_local_ca(self.vault_dir)
+        with self._lock:
+            self._close_unlocked()
+            profile_dir = tempfile.mkdtemp(prefix="relay-browser-")
+            args = build_proxied_browser_args(browser_bin, profile_dir, proxy_url, ca["spki_sha256_b64"], clean_url)
+            creationflags = subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
+            self.proc = subprocess.Popen(
+                args,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creationflags,
+            )
+            self.profile_dir = profile_dir
+            self.browser_bin = browser_bin
+            self.last_url = clean_url
+            return {
+                "launched": True,
+                "pid": self.proc.pid,
+                "browser": Path(browser_bin).name,
+                "url": clean_url,
+                "proxy_url": proxy_url,
+                "spki_sha256_b64": ca["spki_sha256_b64"],
+                "isolated_profile": True,
+            }
+
+    def status(self) -> dict:
+        with self._lock:
+            running = self.is_running()
+            if not running and self.profile_dir:
+                self._cleanup_profile_unlocked()
+            return {
+                "running": running,
+                "pid": self.proc.pid if running else None,
+                "browser": Path(self.browser_bin).name if (running and self.browser_bin) else None,
+                "url": self.last_url if running else "",
+            }
+
+    def _cleanup_profile_unlocked(self) -> None:
+        if self.profile_dir:
+            try:
+                shutil.rmtree(self.profile_dir, ignore_errors=True)
+            except Exception:
+                pass
+            self.profile_dir = None
+
+    def _close_unlocked(self) -> bool:
+        was_running = self.is_running()
+        if was_running and self.proc is not None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=3)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+        self.proc = None
+        self.last_url = ""
+        self._cleanup_profile_unlocked()
+        return was_running
+
+    def close(self) -> dict:
+        with self._lock:
+            closed = self._close_unlocked()
+        return {"closed": closed, "running": False}

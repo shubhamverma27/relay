@@ -774,6 +774,11 @@
           </div>
         </div>
         <div id="ca-box" class="alert info" style="margin-bottom:14px;display:none;"></div>
+        <div class="row" style="margin-bottom:14px;flex-wrap:wrap;">
+          <input class="mono" type="text" id="launch-url" value="https://www.flipkart.com" placeholder="https://merchant.example" style="flex:1;min-width:220px;">
+          <button class="btn sm primary" id="btn-launch-browser">Launch Proxied Chrome</button>
+          <button class="btn sm danger-outline" id="btn-close-browser" hidden>Close Proxied Window</button>
+        </div>
         <div id="tokens-list"><span class="module-sub">No one-time token cards issued yet.</span></div>
       </div>
     </div>
@@ -1257,11 +1262,12 @@ async function loadTokens() {
     if (d.ca && d.ca.spki_sha256_b64) {
       $('btn-dl-ca').hidden = false;
       caBox.style.display = 'block';
-      caBox.innerHTML = `<strong>Local CA Ready:</strong> Launch your agent Chrome/Playwright with:<br><code style="display:block;margin-top:6px;word-break:break-all;">--proxy-server=http://127.0.0.1:${esc(d.proxy_port || 8888)} --ignore-certificate-errors-spki-list=${esc(d.ca.spki_sha256_b64)}</code>`;
+      caBox.innerHTML = `<strong>Local CA Ready:</strong> Click <em>Launch Proxied Chrome</em> below, or launch manually with:<br><code style="display:block;margin-top:6px;word-break:break-all;">--proxy-server=http://127.0.0.1:${esc(d.proxy_port || 8888)} --proxy-bypass-list=&lt;-loopback&gt; --ignore-certificate-errors-spki-list=${esc(d.ca.spki_sha256_b64)}</code>`;
     } else {
       $('btn-dl-ca').hidden = true;
       caBox.style.display = 'none';
     }
+    $('btn-close-browser').hidden = !(d.proxied_browser && d.proxied_browser.running);
     const toks = d.tokens || [];
     const box = $('tokens-list');
     if (!toks.length) {
@@ -1293,6 +1299,17 @@ $('btn-init-ca').onclick = async () => {
 };
 $('btn-dl-ca').onclick = () => { window.open('/api/proxy_ca.pem?t=' + encodeURIComponent(TOKEN), '_blank'); };
 $('btn-refresh-tokens').onclick = loadTokens;
+$('btn-launch-browser').onclick = async () => {
+  try {
+    const r = await api('/api/tokens/launch_browser', 'POST', { url: $('launch-url').value });
+    toast(`Launched ${r.browser} through ${r.proxy_url}`);
+    loadTokens();
+  } catch (e) { toast(e.message); }
+};
+$('btn-close-browser').onclick = async () => {
+  try { await api('/api/tokens/close_browser', 'POST', {}); toast('Proxied browser closed & cleaned up.'); loadTokens(); }
+  catch (e) { toast(e.message); }
+};
 
 function renderDomains() {
   $('allow-mode-badge').textContent = allowDomains.length ? 'STRICT ALLOWLIST' : 'ANY HTTPS';
