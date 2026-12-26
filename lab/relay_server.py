@@ -322,17 +322,18 @@ _CLICK_SEL_JS = """(sel) => {
 def _flow_guidance(flow: str, proxy_url: Optional[str]) -> str:
     if flow == "token_proxy":
         return (
-            f"ACTIVE FLOW: token_proxy (isolated local Chrome + proxy {proxy_url or 'http://127.0.0.1:8888'}). "
-            "Do NOT use payment_pay() — it is disabled in token_proxy mode. "
-            "Call launch_proxied_browser(url=...) to auto-open an isolated local Chrome/Chromium window "
-            "already configured with Relay's proxy and scoped HTTPS trust, then call "
-            "issue_one_time_card(merchant_origin=...) for checkout, and close_proxied_browser() when finished."
+            f"ACTIVE FLOW: token_proxy (built-in Chrome CDP automation + proxy {proxy_url or 'http://127.0.0.1:8888'}). "
+            "Do NOT use payment_pay() or computer control! Operate Relay's isolated proxied Chrome directly: "
+            "1) launch_proxied_browser(url), 2) chrome_snapshot / chrome_click / chrome_fill / chrome_type / "
+            "chrome_press_key / chrome_scroll / chrome_screenshot, 3) issue_one_time_card(merchant_origin), "
+            "4) chrome_fill the synthetic token card & click Pay (Relay's proxy swaps it in-flight), "
+            "5) close_proxied_browser() when done."
         )
     if flow == "both":
         return (
-            f"ACTIVE FLOW: both. For Obscura checkout, use browser_navigate -> checkout_inspect -> payment_pay(). "
-            f"For Flow B (separate local Chrome routed via {proxy_url or 'http://127.0.0.1:8888'}), call "
-            "launch_proxied_browser(url=...) and issue_one_time_card(merchant_origin=...)."
+            f"ACTIVE FLOW: both. Use either Flow A (browser_navigate -> checkout_inspect -> payment_pay in Obscura) "
+            f"OR Flow B (launch_proxied_browser -> chrome_* CDP tools -> issue_one_time_card -> chrome_fill/click -> close_proxied_browser via {proxy_url or 'http://127.0.0.1:8888'}). "
+            "No external computer-control plugin is needed for either flow."
         )
     return (
         "ACTIVE FLOW: obscura_inject (recommended). Use Relay's built-in Obscura tools "
@@ -1800,6 +1801,147 @@ async def close_proxied_browser() -> dict:
     res = runtime.proxied_browser.close()
     runtime.log_event("close_proxied_browser", {}, res, "ok", time.monotonic())
     return res
+
+
+# ---------------- Built-in Flow B Chrome CDP Automation Tools ----------------
+@app.tool()
+async def chrome_navigate(url: str) -> dict:
+    """Navigate the isolated proxied Chrome window to a URL (no computer control needed)."""
+    t0 = time.monotonic()
+    try:
+        origin, clean_url = _validate_url(url, allow_localhost=bool(runtime.vault.load_settings().get("allow_localhost", True)))
+        cdp = runtime.proxied_browser.get_cdp()
+        res = await asyncio.to_thread(cdp.navigate, clean_url)
+        runtime.proxied_browser.last_url = clean_url
+        out = {"origin": origin, **res}
+        runtime.log_event("chrome_navigate", {"url": clean_url}, out, "ok", t0)
+        return out
+    except Exception as exc:
+        err = {"error": str(exc)}
+        runtime.log_event("chrome_navigate", {"url": url}, err, "error", t0)
+        return err
+
+
+@app.tool(annotations=READONLY)
+async def chrome_snapshot(max_chars: int = 3500) -> dict:
+    """Read visible text and interactive controls (with CSS selectors) from the isolated proxied Chrome page."""
+    t0 = time.monotonic()
+    try:
+        cdp = runtime.proxied_browser.get_cdp()
+        raw = await asyncio.to_thread(cdp.snapshot, max(200, min(int(max_chars), 10000)))
+        out = runtime._scrub_obj(raw)
+        runtime.log_event("chrome_snapshot", {"max_chars": max_chars}, out, "ok", t0)
+        return out
+    except Exception as exc:
+        err = {"error": str(exc)}
+        runtime.log_event("chrome_snapshot", {}, err, "error", t0)
+        return err
+
+
+@app.tool()
+async def chrome_click(selector: str) -> dict:
+    """Click an element by CSS selector inside the isolated proxied Chrome window."""
+    t0 = time.monotonic()
+    try:
+        cdp = runtime.proxied_browser.get_cdp()
+        res = await asyncio.to_thread(cdp.click, selector)
+        runtime.log_event("chrome_click", {"selector": selector}, res, "ok" if res.get("ok") else "error", t0)
+        return res
+    except Exception as exc:
+        err = {"error": str(exc)}
+        runtime.log_event("chrome_click", {"selector": selector}, err, "error", t0)
+        return err
+
+
+@app.tool()
+async def chrome_fill(selector: str, value: str) -> dict:
+    """Fill an input or select inside the isolated proxied Chrome window (React/Vue compatible).
+
+    In Flow B, enter ONLY the synthetic token card returned by issue_one_time_card() —
+    Relay's local proxy swaps it with your real vault card in-flight.
+    """
+    t0 = time.monotonic()
+    try:
+        # Block accidentally typing the REAL default card number directly!
+        real = runtime.vault.get_default_card() if runtime.vault.has_card() else None
+        if real and real.pan and real.pan in "".join(ch for ch in value if ch.isdigit()):
+            err = {"error": "real_card_blocked", "message": "Use issue_one_time_card() instead of entering a real card."}
+            runtime.log_event("chrome_fill", {"selector": selector}, err, "blocked", t0)
+            return err
+        cdp = runtime.proxied_browser.get_cdp()
+        res = await asyncio.to_thread(cdp.fill, selector, value)
+        runtime.log_event("chrome_fill", {"selector": selector, "value_len": len(value)}, res, "ok" if res.get("ok") else "error", t0)
+        return res
+    except Exception as exc:
+        err = {"error": str(exc)}
+        runtime.log_event("chrome_fill", {"selector": selector}, err, "error", t0)
+        return err
+
+
+@app.tool()
+async def chrome_type(text: str, selector: Optional[str] = None) -> dict:
+    """Type text into the focused element (or selector) in the isolated proxied Chrome window."""
+    t0 = time.monotonic()
+    try:
+        cdp = runtime.proxied_browser.get_cdp()
+        res = await asyncio.to_thread(cdp.type_text, text, selector)
+        runtime.log_event("chrome_type", {"selector": selector, "chars": len(text)}, res, "ok", t0)
+        return res
+    except Exception as exc:
+        err = {"error": str(exc)}
+        runtime.log_event("chrome_type", {"selector": selector}, err, "error", t0)
+        return err
+
+
+@app.tool()
+async def chrome_press_key(key: str = "Enter") -> dict:
+    """Press a key (Enter, Tab, Escape, Backspace, ArrowDown, ArrowUp, Space) in the proxied Chrome window."""
+    t0 = time.monotonic()
+    try:
+        cdp = runtime.proxied_browser.get_cdp()
+        res = await asyncio.to_thread(cdp.press_key, key)
+        runtime.log_event("chrome_press_key", {"key": key}, res, "ok", t0)
+        return res
+    except Exception as exc:
+        err = {"error": str(exc)}
+        runtime.log_event("chrome_press_key", {"key": key}, err, "error", t0)
+        return err
+
+
+@app.tool()
+async def chrome_scroll(
+    direction: Literal["top", "bottom", "up", "down"] = "down",
+    amount: int = 600,
+) -> dict:
+    """Scroll the isolated proxied Chrome page."""
+    t0 = time.monotonic()
+    try:
+        cdp = runtime.proxied_browser.get_cdp()
+        res = await asyncio.to_thread(cdp.scroll, direction, int(amount))
+        runtime.log_event("chrome_scroll", {"direction": direction, "amount": amount}, res, "ok", t0)
+        return res
+    except Exception as exc:
+        err = {"error": str(exc)}
+        runtime.log_event("chrome_scroll", {"direction": direction}, err, "error", t0)
+        return err
+
+
+@app.tool(annotations=READONLY)
+async def chrome_screenshot() -> list[TextContent | ImageContent]:
+    """Capture a live PNG screenshot of the isolated proxied Chrome window."""
+    t0 = time.monotonic()
+    try:
+        cdp = runtime.proxied_browser.get_cdp()
+        b64 = await asyncio.to_thread(cdp.screenshot_b64)
+        if not b64:
+            return [TextContent(type="text", text="Empty screenshot from Chrome.")]
+        saved = runtime._save_debug_shot_sync(b64, tag="chrome_shot")
+        runtime.log_event("chrome_screenshot", {}, {"saved": saved}, "ok", t0, screenshot=saved)
+        return [ImageContent(type="image", data=b64, mimeType="image/png")]
+    except Exception as exc:
+        err = {"error": str(exc)}
+        runtime.log_event("chrome_screenshot", {}, err, "error", t0)
+        return [TextContent(type="text", text=json.dumps(err))]
 
 
 if __name__ == "__main__":

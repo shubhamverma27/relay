@@ -719,7 +719,20 @@ def find_chromium_browser() -> Optional[str]:
     return None
 
 
-def build_proxied_browser_args(browser_bin: str, user_data_dir: str, proxy_url: str, spki_b64: str, url: str) -> list[str]:
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def build_proxied_browser_args(
+    browser_bin: str,
+    user_data_dir: str,
+    proxy_url: str,
+    spki_b64: str,
+    url: str,
+    cdp_port: Optional[int] = None,
+) -> list[str]:
     args = [
         browser_bin,
         f"--user-data-dir={user_data_dir}",
@@ -729,6 +742,9 @@ def build_proxied_browser_args(browser_bin: str, user_data_dir: str, proxy_url: 
         "--no-first-run",
         "--no-default-browser-check",
     ]
+    if cdp_port:
+        args.append(f"--remote-debugging-port={int(cdp_port)}")
+        args.append("--remote-debugging-address=127.0.0.1")
     if url:
         args.append(url)
     return args
@@ -742,13 +758,27 @@ class ProxiedBrowserSession:
         self.proc: Optional[subprocess.Popen] = None
         self.profile_dir: Optional[str] = None
         self.browser_bin: Optional[str] = None
+        self.cdp_port: Optional[int] = None
+        self.cdp = None
         self.last_url: str = ""
         self._lock = threading.Lock()
 
     def is_running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    def get_cdp(self):
+        from cdp_client import ChromeCDP
+
+        with self._lock:
+            if not self.is_running() or not self.cdp_port:
+                raise RuntimeError("No proxied Chrome session running. Call launch_proxied_browser(url) first.")
+            if self.cdp is None:
+                self.cdp = ChromeCDP(self.cdp_port)
+            return self.cdp
+
     def launch(self, url: str, proxy_url: str) -> dict:
+        from cdp_client import ChromeCDP
+
         clean_url = (url or "about:blank").strip()
         if clean_url != "about:blank":
             p = urllib.parse.urlsplit(clean_url)
@@ -763,7 +793,10 @@ class ProxiedBrowserSession:
         with self._lock:
             self._close_unlocked()
             profile_dir = tempfile.mkdtemp(prefix="relay-browser-")
-            args = build_proxied_browser_args(browser_bin, profile_dir, proxy_url, ca["spki_sha256_b64"], clean_url)
+            cdp_port = _find_free_port()
+            args = build_proxied_browser_args(
+                browser_bin, profile_dir, proxy_url, ca["spki_sha256_b64"], clean_url, cdp_port=cdp_port
+            )
             creationflags = subprocess.DETACHED_PROCESS if sys.platform == "win32" else 0
             self.proc = subprocess.Popen(
                 args,
@@ -774,15 +807,20 @@ class ProxiedBrowserSession:
             )
             self.profile_dir = profile_dir
             self.browser_bin = browser_bin
+            self.cdp_port = cdp_port
+            self.cdp = ChromeCDP(cdp_port)
             self.last_url = clean_url
             return {
                 "launched": True,
                 "pid": self.proc.pid,
+                "cdp_port": cdp_port,
                 "browser": Path(browser_bin).name,
                 "url": clean_url,
                 "proxy_url": proxy_url,
                 "spki_sha256_b64": ca["spki_sha256_b64"],
                 "isolated_profile": True,
+                "automation_ready": True,
+                "next_step": "Use chrome_snapshot, chrome_click, chrome_fill, chrome_screenshot, and issue_one_time_card to operate this browser.",
             }
 
     def status(self) -> dict:
@@ -793,6 +831,7 @@ class ProxiedBrowserSession:
             return {
                 "running": running,
                 "pid": self.proc.pid if running else None,
+                "cdp_port": self.cdp_port if running else None,
                 "browser": Path(self.browser_bin).name if (running and self.browser_bin) else None,
                 "url": self.last_url if running else "",
             }
@@ -806,6 +845,12 @@ class ProxiedBrowserSession:
             self.profile_dir = None
 
     def _close_unlocked(self) -> bool:
+        if self.cdp is not None:
+            try:
+                self.cdp.close()
+            except Exception:
+                pass
+            self.cdp = None
         was_running = self.is_running()
         if was_running and self.proc is not None:
             try:
@@ -817,6 +862,7 @@ class ProxiedBrowserSession:
                 except Exception:
                     pass
         self.proc = None
+        self.cdp_port = None
         self.last_url = ""
         self._cleanup_profile_unlocked()
         return was_running
